@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>bosch-schedule-card demo</title>
+  <!--
+    Standalone demo for bosch-schedule-card: a fake `hass` object with an
+    in-memory websocket mock. Open this file directly in a browser; no Home
+    Assistant needed. All room and schedule names are made up.
+  -->
+  <style>
+    body {
+      margin: 0; padding: 12px;
+      font-family: Roboto, "Segoe UI", system-ui, sans-serif; font-size: 14px;
+      background: var(--primary-background-color); color: var(--primary-text-color);
+    }
+    body.light {
+      --primary-color: #03a9f4; --text-primary-color: #fff;
+      --primary-background-color: #fafafa; --secondary-background-color: #e5e5e5;
+      --card-background-color: #fff; --primary-text-color: #212121; --secondary-text-color: #727272;
+      --divider-color: rgba(0, 0, 0, 0.12); --error-color: #db4437; --warning-color: #ffa600;
+      --success-color: #43a047; --info-color: #039be5;
+      --ha-card-box-shadow: none; --ha-card-border-radius: 12px; color-scheme: light;
+    }
+    body.dark {
+      --primary-color: #03a9f4; --text-primary-color: #fff;
+      --primary-background-color: #111111; --secondary-background-color: #282828;
+      --card-background-color: #1c1c1c; --primary-text-color: #e1e1e1; --secondary-text-color: #9b9b9b;
+      --divider-color: rgba(225, 225, 225, 0.12); --error-color: #ef5350; --warning-color: #ffa600;
+      --success-color: #66bb6a; --info-color: #039be5;
+      --ha-card-box-shadow: none; --ha-card-border-radius: 12px; color-scheme: dark;
+    }
+    .controls {
+      display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 12px;
+      font-size: 13px; color: var(--secondary-text-color);
+    }
+    .controls label { display: inline-flex; gap: 4px; align-items: center; }
+    #log {
+      margin-top: 12px; font: 12px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap;
+      color: var(--secondary-text-color); max-height: 200px; overflow: auto;
+    }
+    #wrap { max-width: 100%; }
+  </style>
+</head>
+<body class="light">
+  <div class="controls">
+    <label><input type="checkbox" id="admin" checked> Admin</label>
+    <label><input type="checkbox" id="dark"> Dark</label>
+    <label>Sprache <select id="lang"><option value="de">de</option><option value="en">en</option></select></label>
+    <label>Breite <select id="width">
+      <option value="">voll</option><option value="360">360 px</option><option value="500">500 px</option>
+    </select></label>
+    <label><input type="checkbox" id="fail"> WS-Fehler simulieren</label>
+    <label><input type="checkbox" id="slow"> langsam (1,5 s)</label>
+    <button id="external">Externe Änderung</button>
+  </div>
+  <div id="wrap"><bosch-schedule-card id="card"></bosch-schedule-card></div>
+  <div id="log"></div>
+
+  <script src="../bosch-schedule-card.js"></script>
+  <script>
+    "use strict";
+    const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
+    const p = (time, temperature) => ({ time, temperature });
+    const week = (workday, weekend) =>
+      Object.fromEntries(DAYS.map((day, i) => [day, JSON.parse(JSON.stringify(i < 5 ? workday : weekend))]));
+
+    const system = week(
+      [p("00:00", 17), p("06:00", 21), p("08:00", 17), p("16:00", 21), p("22:00", 17)],
+      [p("00:00", 17), p("07:00", 21), p("09:00", 17), p("16:00", 21), p("22:00", 17)],
+    );
+
+    // Made-up rooms and schedules; no real names.
+    const rooms = [
+      {
+        room_id: "hz_1", name: "Atelier", active_schedule_id: "a1", has_free_slots: true,
+        next_change: { time: "17:00", temperature: 21.5 },
+        schedules: [
+          { id: "a1", name: "Werktag", type: "CUSTOM", profiles: week(
+            [p("00:00", 17), p("05:45", 21), p("07:30", 18), p("12:00", 20.5), p("13:00", 18),
+             p("17:00", 21.5), p("19:30", 22), p("21:15", 19), p("22:30", 16)],
+            [p("00:00", 17), p("08:00", 21.5), p("23:00", 17)]) },
+          { id: "a2", name: "Urlaub", type: "CUSTOM", profiles: week([p("00:00", 15)], [p("00:00", 15)]) },
+          { id: "a3", name: "", type: "CUSTOM", profiles: week(
+            [p("00:00", 18)], [p("00:00", 18), p("11:30", 22), p("13:15", 18)]) },
+          { id: "a4", name: "System", type: "SYSTEM", profiles: system },
+        ],
+      },
+      {
+        room_id: "hz_2", name: "Gästezimmer", active_schedule_id: "b2", has_free_slots: false,
+        next_change: null,
+        schedules: [
+          { id: "b1", name: "Besuch", type: "CUSTOM", profiles: week(
+            [p("00:00", 18), p("07:00", 20), p("22:00", 18)], [p("00:00", 18), p("08:00", 20), p("23:00", 18)]) },
+          { id: "b2", name: "Leer", type: "CUSTOM", profiles: week([p("00:00", 5)], [p("00:00", 5)]) },
+          { id: "b3", name: "System", type: "SYSTEM", profiles: system },
+        ],
+      },
+      {
+        room_id: "hz_3", name: "Wintergarten mit sehr langem Namen", active_schedule_id: "c1", has_free_slots: true,
+        next_change: { time: new Date(Date.now() + 26 * 3600e3).toISOString(), temperature: 24 },
+        schedules: [
+          { id: "c1", name: "Pflanzen", type: "CUSTOM", profiles: week(
+            [p("00:00", 12), p("06:00", 16), p("10:00", 24), p("15:00", 30), p("16:00", 12)],
+            [p("00:00", 12), p("09:00", 16), p("18:00", 12)]) },
+          { id: "c2", name: "System", type: "SYSTEM", profiles: system },
+        ],
+      },
+      { room_id: "hz_4", name: "Kammer ohne Pläne", active_schedule_id: null, has_free_slots: true,
+        next_change: null, schedules: [] },
+    ];
+
+    const log = (msg) => {
+      const el = document.getElementById("log");
+      el.textContent = `${new Date().toLocaleTimeString()} ${msg}\n` + el.textContent;
+    };
+    const clone = (value) => JSON.parse(JSON.stringify(value));
+    const wsError = (code, message) => Object.assign(new Error(message), { code });
+
+    // Mirror of the backend rules (first 00:00, ascending, 15-min raster, 5-30 °C in 0.5).
+    function backendValidate(profiles) {
+      for (const day of DAYS) {
+        const points = profiles[day];
+        if (!Array.isArray(points) || !points.length) throw wsError("invalid_format", `${day}: no switch points`);
+        let prev = -1;
+        points.forEach((pt, i) => {
+          const m = /^(\d{2}):(\d{2})$/.exec(pt.time);
+          if (!m) throw wsError("invalid_format", `${day}: bad time ${pt.time}`);
+          const min = Number(m[1]) * 60 + Number(m[2]);
+          if (i === 0 && min !== 0) throw wsError("invalid_format", `${day}: first switch point must be 00:00`);
+          if (min % 15 || min <= prev || min >= 1440) throw wsError("invalid_format", `${day}: bad time ${pt.time}`);
+          if (typeof pt.temperature !== "number" || pt.temperature < 5 || pt.temperature > 30 || (pt.temperature * 2) % 1)
+            throw wsError("invalid_format", `${day}: bad temperature ${pt.temperature}`);
+          prev = min;
+        });
+      }
+    }
+
+    async function callWS(msg) {
+      log(`callWS ${JSON.stringify(msg).slice(0, 160)}`);
+      await new Promise((r) => setTimeout(r, document.getElementById("slow").checked ? 1500 : 300));
+      if (document.getElementById("fail").checked) throw wsError("home_assistant_error", "Controller not reachable (simulated)");
+      const room = rooms.find((r) => r.room_id === msg.room_id);
+      switch (msg.type) {
+        case "bosch_shc_schedule/rooms":
+          return clone(rooms);
+        case "bosch_shc_schedule/update": {
+          if (!hass.user.is_admin) throw wsError("unauthorized", "Unauthorized");
+          if (!room) throw wsError("not_found", "Unknown room");
+          const schedule = room.schedules.find((s) => s.id === msg.schedule_id);
+          if (!schedule) throw wsError("not_found", "Unknown schedule");
+          if (schedule.type === "SYSTEM") throw wsError("not_supported", "System schedules are read-only");
+          backendValidate(msg.profiles);
+          schedule.profiles = clone(msg.profiles);
+          return clone(room);
+        }
+        case "bosch_shc_schedule/activate": {
+          if (!hass.user.is_admin) throw wsError("unauthorized", "Unauthorized");
+          if (!room) throw wsError("not_found", "Unknown room");
+          if (!room.schedules.some((s) => s.id === msg.schedule_id)) throw wsError("not_found", "Unknown schedule");
+          room.active_schedule_id = msg.schedule_id;
+          return clone(room);
+        }
+        default:
+          throw wsError("unknown_command", `Unknown command ${msg.type}`);
+      }
+    }
+
+    let hass;
+    const card = document.getElementById("card");
+    function pushHass() {
+      const lang = document.getElementById("lang").value;
+      hass = {
+        user: { name: "Demo", is_admin: document.getElementById("admin").checked },
+        language: lang,
+        locale: { language: lang },
+        states: {},
+        callWS,
+      };
+      card.hass = hass;
+    }
+
+    card.setConfig({ room: "hz_1" });
+    pushHass();
+
+    document.getElementById("admin").addEventListener("change", pushHass);
+    document.getElementById("lang").addEventListener("change", pushHass);
+    document.getElementById("dark").addEventListener("change", (ev) => {
+      document.body.className = ev.target.checked ? "dark" : "light";
+    });
+    document.getElementById("width").addEventListener("change", (ev) => {
+      document.getElementById("wrap").style.maxWidth = ev.target.value ? `${ev.target.value}px` : "100%";
+    });
+    // Simulates a change made in the Bosch app: Atelier Monday 00:00 -> 16 °C.
+    document.getElementById("external").addEventListener("click", () => {
+      rooms[0].schedules[0].profiles.MONDAY[0].temperature = 16;
+      log("external change: Atelier/Werktag MONDAY[0] = 16");
+    });
+  </script>
+</body>
+</html>
