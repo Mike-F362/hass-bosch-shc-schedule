@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import ssl
-import subprocess
+import subprocess  # nosec B404 - only runs openssl for a test cert
 
 import aiohttp
 import pytest
@@ -29,7 +29,7 @@ from custom_components.bosch_shc_schedule.models import (
     ScheduleValidationError,
     SwitchPoint,
 )
-from tests.conftest import load_fixture
+from tests.common import load_fixture
 from tests.fake_session import FakeSession
 
 BASE = "https://192.0.2.10:8444/smarthome"
@@ -205,18 +205,44 @@ def test_activate_schedule():
 
 @pytest.mark.parametrize(
     "room_id",
-    ["hz_", "hz_1/../x", "HZ_1", "hz_1\n", "roomClimateControl_hz_1", "", None, 1],
+    [
+        "hz_",
+        "hz_1/../x",
+        "HZ_1",
+        "hz_1\n",
+        "roomClimateControl_hz_1",
+        "",
+        None,
+        1,
+        "hz_\u0661",
+        "hz_\uff11",
+    ],
+    ids=[
+        "no-number",
+        "path-traversal",
+        "upper-case",
+        "trailing-newline",
+        "device-id",
+        "empty",
+        "none",
+        "int",
+        "arabic-indic-digit",
+        "full-width-digit",
+    ],
 )
-def test_invalid_room_ids_never_reach_the_session(room_id):
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda client, room_id: client.get_room_schedules(room_id),
+        lambda client, room_id: client.get_climate_state(room_id),
+        lambda client, room_id: client.activate_schedule(room_id, WORK),
+    ],
+    ids=["get_room_schedules", "get_climate_state", "activate_schedule"],
+)
+def test_invalid_room_ids_never_reach_the_session(call, room_id):
     session = FakeSession()
-    client = _client(session)
-    for call in (
-        client.get_room_schedules(room_id),
-        client.get_climate_state(room_id),
-        client.activate_schedule(room_id, WORK),
-    ):
-        with pytest.raises(BoschShcInvalidIdError):
-            _run(call)
+    with pytest.raises(BoschShcInvalidIdError):
+        _run(call(_client(session), room_id))
     assert session.calls == []
 
 
@@ -230,6 +256,7 @@ def test_invalid_room_ids_never_reach_the_session(room_id):
         "",
         None,
     ],
+    ids=["short", "path-suffix", "trailing-newline", "no-dashes", "empty", "none"],
 )
 def test_invalid_schedule_ids_never_reach_the_session(schedule_id):
     session = FakeSession()
@@ -309,6 +336,7 @@ def test_ipv6_url():
         ssl.SSLError("bad certificate"),
         OSError("no route to host"),
     ],
+    ids=["refused", "disconnected", "timeout", "tls", "os-error"],
 )
 def test_connection_errors(error):
     session = FakeSession(responses=[error])
@@ -342,14 +370,17 @@ def test_non_json_success_body():
         _run(_client(session).get_rooms())
 
 
-def test_all_client_errors_share_a_base_class():
-    for error in (
+@pytest.mark.parametrize(
+    "error",
+    [
         BoschShcConnectionError,
         BoschShcResponseError,
         BoschShcInvalidResponseError,
         BoschShcInvalidIdError,
-    ):
-        assert issubclass(error, api.BoschShcError)
+    ],
+)
+def test_all_client_errors_share_a_base_class(error):
+    assert issubclass(error, api.BoschShcError)
 
 
 # --- TLS --------------------------------------------------------------------
@@ -362,7 +393,7 @@ def cert_files(tmp_path: Path) -> tuple[Path, Path]:
     if openssl is None:
         pytest.skip("openssl not on PATH")
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
-    subprocess.run(
+    subprocess.run(  # nosec B603 - fixed argv, openssl from PATH, no shell
         [
             openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
             "-keyout", str(key), "-out", str(cert), "-days", "1",
@@ -393,6 +424,19 @@ def test_ssl_context_without_ca_chain(cert_files, monkeypatch):
 def test_ssl_context_missing_cert_file(tmp_path):
     with pytest.raises(OSError):
         build_ssl_context(str(tmp_path / "missing.pem"), str(tmp_path / "k.pem"), "")
+
+
+def test_load_bosch_ca_chain_reads_boschshcpy_file(tmp_path, monkeypatch):
+    (tmp_path / "tls_ca_chain.pem").write_text("PEM", encoding="ascii")
+    requested = []
+
+    def files(package):
+        requested.append(package)
+        return tmp_path
+
+    monkeypatch.setattr(api.importlib.resources, "files", files)
+    assert api.load_bosch_ca_chain() == "PEM"
+    assert requested == ["boschshcpy"]
 
 
 def test_load_bosch_ca_chain_without_boschshcpy(monkeypatch):

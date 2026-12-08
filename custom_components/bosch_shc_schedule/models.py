@@ -19,7 +19,7 @@ import copy
 from dataclasses import dataclass, field
 from datetime import datetime
 import re
-from typing import Any, Final
+from typing import Any, Final, TypeGuard
 
 DAYS: Final = (
     "MONDAY",
@@ -45,7 +45,8 @@ SWITCH_POINT_VALUE_TYPE: Final = "temperatureSwitchPointValue"
 SYSTEM_LABEL: Final = "System"
 UNNAMED_LABEL_PREFIX: Final = "Plan"
 
-_TIME_PATTERN: Final = re.compile(r"(\d{2}):(\d{2})")
+# ASCII digits only: \d would also accept e.g. Arabic-Indic digits.
+_TIME_PATTERN: Final = re.compile(r"([0-9]{2}):([0-9]{2})")
 
 type Profiles = Mapping[str, tuple[SwitchPoint, ...]]
 
@@ -143,11 +144,13 @@ class SwitchPoint:
         return {"time": self.time, "temperature": self.temperature}
 
 
-def _is_int(value: Any) -> bool:
+def _is_int(value: object) -> TypeGuard[int]:
+    """Whether ``value`` is an int (bool excluded, JSON true is no minute)."""
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _is_number(value: Any) -> bool:
+def _is_number(value: object) -> TypeGuard[int | float]:
+    """Whether ``value`` is an int or float (bool excluded)."""
     return isinstance(value, int | float) and not isinstance(value, bool)
 
 
@@ -177,23 +180,26 @@ def _validate_day(day: str, points: tuple[SwitchPoint, ...]) -> None:
         raise ScheduleValidationError(f"{day}: the first switch point must be 00:00")
     previous: int | None = None
     for point in points:
-        minutes = point.minutes
-        if not _is_int(minutes) or not 0 <= minutes < MINUTES_PER_DAY:
-            raise ScheduleValidationError(
-                f"{day}: start minute {minutes!r} is outside of the day"
-            )
-        if minutes % TIME_STEP_MINUTES:
-            raise ScheduleValidationError(
-                f"{day}: {minutes_to_time(minutes)} is not on the "
-                f"{TIME_STEP_MINUTES}-minute raster"
-            )
-        if previous is not None and minutes <= previous:
-            raise ScheduleValidationError(
-                f"{day}: switch points must be strictly ascending "
-                f"({minutes_to_time(minutes)} after {minutes_to_time(previous)})"
-            )
-        previous = minutes
+        _validate_start(day, point.minutes, previous)
         _validate_temperature(day, point)
+        previous = point.minutes
+
+
+def _validate_start(day: str, minutes: int, previous: int | None) -> None:
+    if not _is_int(minutes) or not 0 <= minutes < MINUTES_PER_DAY:
+        raise ScheduleValidationError(
+            f"{day}: start minute {minutes!r} is outside of the day"
+        )
+    if minutes % TIME_STEP_MINUTES:
+        raise ScheduleValidationError(
+            f"{day}: {minutes_to_time(minutes)} is not on the "
+            f"{TIME_STEP_MINUTES}-minute raster"
+        )
+    if previous is not None and minutes <= previous:
+        raise ScheduleValidationError(
+            f"{day}: switch points must be strictly ascending "
+            f"({minutes_to_time(minutes)} after {minutes_to_time(previous)})"
+        )
 
 
 def _validate_temperature(day: str, point: SwitchPoint) -> None:
@@ -252,25 +258,6 @@ class Schedule:
         schedule_id = data.get("id")
         if not isinstance(schedule_id, str) or not schedule_id:
             raise ScheduleDataError("Schedule without id")
-        raw_profiles = data.get("profiles")
-        if not isinstance(raw_profiles, list):
-            raise ScheduleDataError(f"Schedule {schedule_id} has no profiles list")
-        profiles: dict[str, tuple[SwitchPoint, ...]] = {}
-        for profile in raw_profiles:
-            if not isinstance(profile, Mapping) or not isinstance(
-                profile.get("day"), str
-            ):
-                raise ScheduleDataError(
-                    f"Schedule {schedule_id} has a malformed profile: {profile!r}"
-                )
-            points = profile.get("switchPoints")
-            if not isinstance(points, list):
-                raise ScheduleDataError(
-                    f"Schedule {schedule_id}, {profile['day']}: no switchPoints list"
-                )
-            profiles[profile["day"]] = tuple(
-                SwitchPoint.from_api(point) for point in points
-            )
         name = data.get("name")
         extensions = data.get("attributeExtensionMap")
         schedule_type = (
@@ -280,7 +267,7 @@ class Schedule:
             id=schedule_id,
             name=name if isinstance(name, str) else None,
             schedule_type=schedule_type if isinstance(schedule_type, str) else None,
-            profiles=profiles,
+            profiles=_parse_api_profiles(schedule_id, data.get("profiles")),
             raw=copy.deepcopy(dict(data)),
         )
 
@@ -302,7 +289,10 @@ class Schedule:
         return self.name.strip() or None
 
     def with_profiles(self, profiles: Profiles) -> Schedule:
-        """Return a copy with validated new profiles (raw payload kept)."""
+        """Return a copy with validated new profiles (raw payload kept).
+
+        Raises ScheduleValidationError for profiles that break a controller rule.
+        """
         validate_profiles(profiles)
         return Schedule(
             id=self.id,
@@ -318,6 +308,9 @@ class Schedule:
         Every other field (``@type``, ``name`` including trailing spaces,
         ``iconId``, ``attributeExtensionMap`` and anything unknown) is kept,
         as are unknown fields inside each day's profile object.
+
+        Raises ScheduleReadOnlyError for SYSTEM schedules and
+        ScheduleValidationError for profiles that break a controller rule.
         """
         if self.is_read_only:
             raise ScheduleReadOnlyError(
@@ -326,6 +319,11 @@ class Schedule:
         new_profiles = self.profiles if profiles is None else profiles
         validate_profiles(new_profiles)
         payload = copy.deepcopy(dict(self.raw))
+        payload["profiles"] = self._api_profiles(new_profiles)
+        return payload
+
+    def _api_profiles(self, profiles: Profiles) -> list[dict[str, Any]]:
+        """Build ``profiles``, keeping unknown fields of each day's object."""
         original_days = {
             profile["day"]: profile
             for profile in self.raw.get("profiles", [])
@@ -335,10 +333,9 @@ class Schedule:
         for day in DAYS:
             profile = copy.deepcopy(dict(original_days.get(day, {})))
             profile["day"] = day
-            profile["switchPoints"] = [point.to_api() for point in new_profiles[day]]
+            profile["switchPoints"] = [point.to_api() for point in profiles[day]]
             api_profiles.append(profile)
-        payload["profiles"] = api_profiles
-        return payload
+        return api_profiles
 
     def to_ws(self, label: str | None = None) -> dict[str, Any]:
         """Return the websocket representation."""
@@ -352,6 +349,27 @@ class Schedule:
         if label is not None:
             result["label"] = label
         return result
+
+
+def _parse_api_profiles(
+    schedule_id: str, raw_profiles: Any
+) -> dict[str, tuple[SwitchPoint, ...]]:
+    """Parse a schedule's ``profiles`` list into switch points per day."""
+    if not isinstance(raw_profiles, list):
+        raise ScheduleDataError(f"Schedule {schedule_id} has no profiles list")
+    profiles: dict[str, tuple[SwitchPoint, ...]] = {}
+    for profile in raw_profiles:
+        if not isinstance(profile, Mapping) or not isinstance(profile.get("day"), str):
+            raise ScheduleDataError(
+                f"Schedule {schedule_id} has a malformed profile: {profile!r}"
+            )
+        points = profile.get("switchPoints")
+        if not isinstance(points, list):
+            raise ScheduleDataError(
+                f"Schedule {schedule_id}, {profile['day']}: no switchPoints list"
+            )
+        profiles[profile["day"]] = tuple(SwitchPoint.from_api(p) for p in points)
+    return profiles
 
 
 def schedule_labels(schedules: Iterable[Schedule]) -> dict[str, str]:

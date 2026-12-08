@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import copy
 from datetime import UTC, datetime
+import math
 
 import pytest
 
 from custom_components.bosch_shc_schedule.models import (
     DAYS,
+    MAX_TEMPERATURE,
+    MIN_TEMPERATURE,
+    MINUTES_PER_DAY,
+    TIME_STEP_MINUTES,
     ClimateState,
     Room,
     RoomSchedules,
@@ -24,7 +29,7 @@ from custom_components.bosch_shc_schedule.models import (
     time_to_minutes,
     validate_profiles,
 )
-from tests.conftest import load_fixture
+from tests.common import load_fixture
 
 WORK = "0b1d2e3f-4a5b-4c6d-8e7f-901a2b3c4d5e"
 SYS = "11111111-2222-4333-8444-555555555555"
@@ -56,7 +61,31 @@ def test_time_round_trip(minutes, text):
     assert time_to_minutes(text) == minutes
 
 
-@pytest.mark.parametrize("text", ["24:00", "12:60", "1:00", "12:00:00", "", None, 60])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "24:00",
+        "12:60",
+        "1:00",
+        "12:00:00",
+        "",
+        None,
+        60,
+        "\u0661\u0662:\u0663\u0660",  # Arabic-Indic digits for 12:30
+        "\uff11\uff12:\uff10\uff10",  # full-width digits for 12:00
+    ],
+    ids=[
+        "hour-24",
+        "minute-60",
+        "single-digit-hour",
+        "with-seconds",
+        "empty",
+        "none",
+        "int",
+        "arabic-indic-digits",
+        "full-width-digits",
+    ],
+)
 def test_time_to_minutes_rejects(text):
     with pytest.raises(ScheduleValidationError):
         time_to_minutes(text)
@@ -66,6 +95,34 @@ def test_time_to_minutes_rejects(text):
 def test_minutes_to_time_rejects(minutes):
     with pytest.raises(ScheduleValidationError):
         minutes_to_time(minutes)
+
+
+def test_every_raster_time_round_trips_and_validates():
+    """Exhaustive over the day: all 96 raster times are accepted."""
+    for minutes in range(0, MINUTES_PER_DAY, TIME_STEP_MINUTES):
+        assert time_to_minutes(minutes_to_time(minutes)) == minutes
+    points = tuple(
+        SwitchPoint(minutes, 20.0)
+        for minutes in range(0, MINUTES_PER_DAY, TIME_STEP_MINUTES)
+    )
+    validate_profiles(dict.fromkeys(DAYS, points))
+
+
+@pytest.mark.parametrize(
+    "temperature", [MIN_TEMPERATURE + 0.5 * step for step in range(51)]
+)
+def test_every_temperature_step_is_valid(temperature):
+    validate_profiles(_week((0, temperature)))
+
+
+@pytest.mark.parametrize(
+    "temperature",
+    [MIN_TEMPERATURE - 0.5, MAX_TEMPERATURE + 0.5, 20.1, math.nan, math.inf],
+    ids=["below-min", "above-max", "off-step", "nan", "inf"],
+)
+def test_temperature_outside_range_or_step_is_invalid(temperature):
+    with pytest.raises(ScheduleValidationError):
+        validate_profiles(_week((0, temperature)))
 
 
 # --- parsing ----------------------------------------------------------------
@@ -124,6 +181,16 @@ def test_get_unknown_schedule():
         ),
         lambda d: d["scheduleData"].append("not an object"),
     ],
+    ids=[
+        "schedule-data-not-a-list",
+        "schedule-without-id",
+        "profiles-not-a-list",
+        "profile-without-day",
+        "switch-points-not-a-list",
+        "switch-point-without-value",
+        "start-minutes-as-string",
+        "schedule-not-an-object",
+    ],
 )
 def test_parse_rejects_malformed(mutate):
     data = load_fixture("schedules_hz_1.json")
@@ -141,7 +208,13 @@ def test_parse_rooms():
     rooms = [Room.from_api(item) for item in load_fixture("rooms.json")]
     assert rooms[0] == Room("hz_1", "Living Room", "icon_room_living_room")
     assert [r.id for r in rooms] == ["hz_1", "hz_2", "hz_3"]
+
+
+def test_room_without_name_is_named_by_id():
     assert Room.from_api({"id": "hz_9", "name": "  "}).name == "hz_9"
+
+
+def test_room_without_id_is_rejected():
     with pytest.raises(ScheduleDataError):
         Room.from_api({"name": "x"})
 
@@ -172,30 +245,45 @@ def test_climate_state_without_next_change():
     assert state.setpoint_temperature == 8.0
 
 
-def test_climate_state_next_change_fallback_and_garbage():
+def test_climate_state_next_change_falls_back_to_top_level_time():
     state = {"nextSetPointTemperatureChange": "2026-12-08T06:30:00Z"}
     change = ClimateState.from_api(state).next_change
     assert change.time == datetime(2026, 12, 8, 6, 30, tzinfo=UTC)
     assert change.temperature is None
-    bad = {"nextChange": {"nextSetPointTemperatureChange": "tomorrow"}}
-    assert ClimateState.from_api(bad).next_change is None
-    naive = {"nextChange": {"nextSetPointTemperatureChange": "2026-12-08T06:30:00"}}
-    assert ClimateState.from_api(naive).next_change is None
+
+
+@pytest.mark.parametrize(
+    "when",
+    ["tomorrow", "2026-12-08T06:30:00", 1765175400],
+    ids=["text", "naive", "int"],
+)
+def test_climate_state_unusable_next_change_time_is_ignored(when):
+    state = {"nextChange": {"nextSetPointTemperatureChange": when}}
+    assert ClimateState.from_api(state).next_change is None
+
+
+@pytest.mark.parametrize(
+    "data", ["x", {"state": "x"}], ids=["not-an-object", "state-not-an-object"]
+)
+def test_climate_state_rejects_malformed(data):
     with pytest.raises(ScheduleDataError):
-        ClimateState.from_api("x")
+        ClimateState.from_api(data)
 
 
 # --- write payload --------------------------------------------------------
 
 
-def test_unchanged_payload_equals_original():
+@pytest.mark.parametrize(
+    "schedule_id", [VACATION, WORK, UNNAMED], ids=["named-icon", "padded", "unnamed"]
+)
+def test_unchanged_payload_equals_original(schedule_id):
     """Writing a schedule back unchanged must send exactly what was read."""
-    data = load_fixture("schedules_hz_1.json")
-    for raw in data["scheduleData"]:
-        schedule = Schedule.from_api(raw)
-        if schedule.is_read_only:
-            continue
-        assert schedule.to_api_payload() == raw
+    raw = next(
+        item
+        for item in load_fixture("schedules_hz_1.json")["scheduleData"]
+        if item["id"] == schedule_id
+    )
+    assert Schedule.from_api(raw).to_api_payload() == raw
 
 
 def test_payload_preserves_unknown_fields():
@@ -291,6 +379,20 @@ def test_valid_profiles_pass():
         (_week((0, 30.5)), "outside of"),
         (_week((0, 20.25)), "multiple of 0.5"),
         (_week((0, 20.0), (360, True)), "outside of"),
+    ],
+    ids=[
+        "missing-day",
+        "unknown-day",
+        "empty-day",
+        "first-not-midnight",
+        "duplicate-time",
+        "descending",
+        "end-of-day",
+        "off-raster",
+        "too-cold",
+        "too-warm",
+        "off-step",
+        "bool-temperature",
     ],
 )
 def test_validation_rules(profiles, message):

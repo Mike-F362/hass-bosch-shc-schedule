@@ -7,7 +7,7 @@ against a controller on 2026-12-04/08 (API version 3.2).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 import importlib.resources
 import json
 import logging
@@ -25,12 +25,12 @@ from .models import (
     RoomSchedules,
     Schedule,
     ScheduleDataError,
-    ScheduleReadOnlyError,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
-_ROOM_ID_PATTERN: Final = re.compile(r"hz_\d+")
+# ASCII only: \d would also accept e.g. Arabic-Indic digits in a URL path.
+_ROOM_ID_PATTERN: Final = re.compile(r"hz_[0-9]+")
 _SCHEDULE_ID_PATTERN: Final = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
 )
@@ -183,14 +183,22 @@ class BoschShcScheduleClient:
         return f"https://{self._host}:{self._port}/smarthome"
 
     async def get_rooms(self) -> list[Room]:
-        """Return all rooms (``GET /rooms``)."""
+        """Return all rooms (``GET /rooms``).
+
+        Like every request method, raises BoschShcConnectionError,
+        BoschShcResponseError or BoschShcInvalidResponseError.
+        """
         data = await self._request("GET", "/rooms")
         if not isinstance(data, list):
             raise BoschShcInvalidResponseError("GET /rooms did not return a list")
         return [self._parse(Room.from_api, item) for item in data]
 
     async def get_room_schedules(self, room_id: str) -> RoomSchedules:
-        """Return the heating schedules of a room."""
+        """Return the heating schedules of a room.
+
+        Raises BoschShcInvalidIdError for a room id other than ``hz_<n>``.
+        Unknown rooms answer with an empty schedule list, not HTTP 404.
+        """
         path = f"/climate/schedule/{_climate_device_id(room_id)}/HEATING"
         data = await self._request("GET", path)
         return self._parse(RoomSchedules.from_api, room_id, data)
@@ -210,14 +218,12 @@ class BoschShcScheduleClient:
     ) -> RoomSchedules:
         """Write a schedule and return the room's schedules afterwards.
 
-        The body is the schedule as read, with only ``profiles`` replaced
-        (validated first). SYSTEM schedules are refused.
+        The body is the schedule as read, with only ``profiles`` replaced.
+        Nothing is sent if the ids are malformed (BoschShcInvalidIdError),
+        the schedule is a SYSTEM schedule (ScheduleReadOnlyError) or the
+        profiles break a controller rule (ScheduleValidationError).
         """
         validate_schedule_id(schedule.id)
-        if schedule.is_read_only:
-            raise ScheduleReadOnlyError(
-                f"Schedule {schedule.id} is a SYSTEM schedule and is not written"
-            )
         payload = schedule.to_api_payload(profiles)
         path = f"/climate/schedule/{_climate_device_id(room_id)}"
         data = await self._request("PUT", path, payload)
@@ -234,15 +240,14 @@ class BoschShcScheduleClient:
         await self._request("PUT", path)
 
     @staticmethod
-    def _parse(parser: Any, *args: Any) -> Any:
+    def _parse[**P, T](parser: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+        """Run a model parser; malformed controller data becomes a client error."""
         try:
-            return parser(*args)
+            return parser(*args, **kwargs)
         except ScheduleDataError as err:
             raise BoschShcInvalidResponseError(str(err)) from err
 
-    async def _request(
-        self, method: str, path: str, payload: Any | None = None
-    ) -> Any | None:
+    async def _request(self, method: str, path: str, payload: Any = None) -> Any:
         """Send a request; return the decoded JSON body or None if empty."""
         headers = {"api-version": API_VERSION, "Accept": "application/json"}
         try:
