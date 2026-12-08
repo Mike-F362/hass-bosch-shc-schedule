@@ -1,0 +1,274 @@
+"""Async client for the heating schedules of the Bosch Smart Home Controller.
+
+No Home Assistant imports: the session is injected, so Home Assistant passes
+its own and the tests pass a fake one. Endpoints and payloads were verified
+against a controller on 2026-12-04/08 (API version 3.2).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+import importlib.resources
+import json
+import logging
+import re
+import ssl
+from typing import Any, Final
+
+import aiohttp
+
+from .const import API_VERSION, DEFAULT_PORT, REQUEST_TIMEOUT_SECONDS
+from .models import (
+    ClimateState,
+    Profiles,
+    Room,
+    RoomSchedules,
+    Schedule,
+    ScheduleDataError,
+    ScheduleReadOnlyError,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+_ROOM_ID_PATTERN: Final = re.compile(r"hz_\d+")
+_SCHEDULE_ID_PATTERN: Final = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
+)
+_HOST_PATTERN: Final = re.compile(r"[A-Za-z0-9.\-]+|\[[0-9A-Fa-f:.]+\]")
+_BODY_EXCERPT_LENGTH: Final = 200
+
+
+class BoschShcError(Exception):
+    """Base class for errors raised by the client."""
+
+
+class BoschShcConnectionError(BoschShcError):
+    """The controller could not be reached (network, TLS, timeout)."""
+
+
+class BoschShcResponseError(BoschShcError):
+    """The controller answered with an HTTP error status."""
+
+    def __init__(self, status: int, body: str, method: str, path: str) -> None:
+        self.status = status
+        self.body = body[:_BODY_EXCERPT_LENGTH]
+        self.error_code = _error_code(body)
+        detail = self.error_code or self.body or "no body"
+        super().__init__(f"{method} {path} failed with HTTP {status}: {detail}")
+
+
+class BoschShcInvalidResponseError(BoschShcError):
+    """The controller answered with data the client cannot interpret."""
+
+
+class BoschShcInvalidIdError(BoschShcError, ValueError):
+    """A room or schedule id has an unexpected format."""
+
+
+def _error_code(body: str) -> str | None:
+    """Return ``errorCode`` of a ``JsonRestExceptionResponseEntity``, if any."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return None
+    code = data.get("errorCode") if isinstance(data, dict) else None
+    return code if isinstance(code, str) else None
+
+
+def validate_room_id(room_id: str) -> str:
+    """Return ``room_id`` if it looks like ``hz_<n>``, else raise."""
+    if not isinstance(room_id, str) or not _ROOM_ID_PATTERN.fullmatch(room_id):
+        raise BoschShcInvalidIdError(f"Invalid room id: {room_id!r}")
+    return room_id
+
+
+def validate_schedule_id(schedule_id: str) -> str:
+    """Return ``schedule_id`` if it is a UUID, else raise."""
+    if not isinstance(schedule_id, str) or not _SCHEDULE_ID_PATTERN.fullmatch(
+        schedule_id
+    ):
+        raise BoschShcInvalidIdError(f"Invalid schedule id: {schedule_id!r}")
+    return schedule_id
+
+
+def validate_host(host: str) -> str:
+    """Return the host (name, IPv4 or bracketed IPv6) or raise ValueError.
+
+    A bare IPv6 address is put into brackets.
+    """
+    if isinstance(host, str) and ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    if not isinstance(host, str) or not _HOST_PATTERN.fullmatch(host):
+        raise ValueError(f"Invalid host: {host!r}")
+    return host
+
+
+def load_bosch_ca_chain() -> str | None:
+    """Return Bosch's CA chain shipped with ``boschshcpy``, None if missing.
+
+    Blocking (file access): call it in an executor from Home Assistant.
+    """
+    try:
+        resource = importlib.resources.files("boschshcpy") / "tls_ca_chain.pem"
+        return resource.read_text(encoding="ascii")
+    except (ModuleNotFoundError, OSError):
+        return None
+
+
+def build_ssl_context(
+    cert_file: str, key_file: str, ca_chain: str | None = None
+) -> ssl.SSLContext:
+    """Build the TLS context with the client certificate.
+
+    Blocking (reads files): call it in an executor from Home Assistant, e.g.
+    ``await hass.async_add_executor_job(build_ssl_context, cert, key)``.
+
+    The controller's certificate is verified against Bosch's CA chain (from
+    ``boschshcpy`` unless ``ca_chain`` is given), without a hostname check -
+    the certificate does not name the controller's address. This mirrors
+    ``boschshcpy``. Without the chain, verification is switched off.
+    """
+    if ca_chain is None:
+        ca_chain = load_bosch_ca_chain()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    if ca_chain:
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_verify_locations(cadata=ca_chain)
+    else:
+        _LOGGER.warning(
+            "Bosch CA chain not found (boschshcpy not installed); "
+            "the controller's certificate is not verified"
+        )
+        context.verify_mode = ssl.CERT_NONE
+    context.load_cert_chain(cert_file, key_file)
+    return context
+
+
+def _climate_device_id(room_id: str) -> str:
+    return f"roomClimateControl_{validate_room_id(room_id)}"
+
+
+class BoschShcScheduleClient:
+    """Reads and writes heating schedules over the controller's local API."""
+
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        host: str,
+        ssl_context: ssl.SSLContext | bool,
+        *,
+        port: int = DEFAULT_PORT,
+        timeout: float = REQUEST_TIMEOUT_SECONDS,
+    ) -> None:
+        self._session = session
+        self._host = validate_host(host)
+        self._port = port
+        self._ssl = ssl_context
+        self._timeout = aiohttp.ClientTimeout(total=timeout)
+
+    @property
+    def host(self) -> str:
+        """Host of the controller."""
+        return self._host
+
+    @host.setter
+    def host(self, host: str) -> None:
+        """Change the host, e.g. when the bosch_shc entry follows a new IP."""
+        self._host = validate_host(host)
+
+    @property
+    def base_url(self) -> str:
+        """Base URL of the API."""
+        return f"https://{self._host}:{self._port}/smarthome"
+
+    async def get_rooms(self) -> list[Room]:
+        """Return all rooms (``GET /rooms``)."""
+        data = await self._request("GET", "/rooms")
+        if not isinstance(data, list):
+            raise BoschShcInvalidResponseError("GET /rooms did not return a list")
+        return [self._parse(Room.from_api, item) for item in data]
+
+    async def get_room_schedules(self, room_id: str) -> RoomSchedules:
+        """Return the heating schedules of a room."""
+        path = f"/climate/schedule/{_climate_device_id(room_id)}/HEATING"
+        data = await self._request("GET", path)
+        return self._parse(RoomSchedules.from_api, room_id, data)
+
+    async def get_climate_state(self, room_id: str) -> ClimateState:
+        """Return the ``RoomClimateControl`` state of a room.
+
+        Rooms without heating (e.g. no thermostat) answer HTTP 404
+        ``ENTITY_NOT_FOUND``, raised as BoschShcResponseError.
+        """
+        path = f"/devices/{_climate_device_id(room_id)}/services/RoomClimateControl"
+        data = await self._request("GET", path)
+        return self._parse(ClimateState.from_api, data)
+
+    async def update_schedule(
+        self, room_id: str, schedule: Schedule, profiles: Profiles | None = None
+    ) -> RoomSchedules:
+        """Write a schedule and return the room's schedules afterwards.
+
+        The body is the schedule as read, with only ``profiles`` replaced
+        (validated first). SYSTEM schedules are refused.
+        """
+        validate_schedule_id(schedule.id)
+        if schedule.is_read_only:
+            raise ScheduleReadOnlyError(
+                f"Schedule {schedule.id} is a SYSTEM schedule and is not written"
+            )
+        payload = schedule.to_api_payload(profiles)
+        path = f"/climate/schedule/{_climate_device_id(room_id)}"
+        data = await self._request("PUT", path, payload)
+        if isinstance(data, Mapping) and "scheduleData" in data:
+            return self._parse(RoomSchedules.from_api, room_id, data)
+        return await self.get_room_schedules(room_id)
+
+    async def activate_schedule(self, room_id: str, schedule_id: str) -> None:
+        """Make a schedule the active one (controller answers 202, no body)."""
+        path = (
+            f"/climate/schedule/{_climate_device_id(room_id)}/"
+            f"{validate_schedule_id(schedule_id)}/activate"
+        )
+        await self._request("PUT", path)
+
+    @staticmethod
+    def _parse(parser: Any, *args: Any) -> Any:
+        try:
+            return parser(*args)
+        except ScheduleDataError as err:
+            raise BoschShcInvalidResponseError(str(err)) from err
+
+    async def _request(
+        self, method: str, path: str, payload: Any | None = None
+    ) -> Any | None:
+        """Send a request; return the decoded JSON body or None if empty."""
+        headers = {"api-version": API_VERSION, "Accept": "application/json"}
+        try:
+            async with self._session.request(
+                method,
+                f"{self.base_url}{path}",
+                headers=headers,
+                json=payload,
+                ssl=self._ssl,
+                timeout=self._timeout,
+            ) as response:
+                body = await response.text()
+                status = response.status
+        except (aiohttp.ClientError, TimeoutError, OSError) as err:
+            raise BoschShcConnectionError(
+                f"{method} {path}: controller at {self._host} not reachable: "
+                f"{err or type(err).__name__}"
+            ) from err
+        if status >= 400:
+            raise BoschShcResponseError(status, body, method, path)
+        if not body.strip():
+            return None
+        try:
+            return json.loads(body)
+        except ValueError as err:
+            raise BoschShcInvalidResponseError(
+                f"{method} {path}: response is not JSON: "
+                f"{body[:_BODY_EXCERPT_LENGTH]!r}"
+            ) from err

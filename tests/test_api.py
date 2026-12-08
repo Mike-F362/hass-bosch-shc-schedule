@@ -1,0 +1,403 @@
+"""Tests for the API client against a fake aiohttp session."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+import re
+import shutil
+import ssl
+import subprocess
+
+import aiohttp
+import pytest
+
+from custom_components.bosch_shc_schedule import api
+from custom_components.bosch_shc_schedule.api import (
+    BoschShcConnectionError,
+    BoschShcInvalidIdError,
+    BoschShcInvalidResponseError,
+    BoschShcResponseError,
+    BoschShcScheduleClient,
+    build_ssl_context,
+    validate_host,
+)
+from custom_components.bosch_shc_schedule.models import (
+    DAYS,
+    Schedule,
+    ScheduleReadOnlyError,
+    ScheduleValidationError,
+    SwitchPoint,
+)
+from tests.conftest import load_fixture
+from tests.fake_session import FakeSession
+
+BASE = "https://192.0.2.10:8444/smarthome"
+WORK = "0b1d2e3f-4a5b-4c6d-8e7f-901a2b3c4d5e"
+SYS = "11111111-2222-4333-8444-555555555555"
+NOT_FOUND = '{"@type":"JsonRestExceptionResponseEntity","errorCode":"ENTITY_NOT_FOUND","statusCode":404}'  # noqa: E501
+
+
+def _client(session: FakeSession, host: str = "192.0.2.10") -> BoschShcScheduleClient:
+    return BoschShcScheduleClient(session, host, False)  # type: ignore[arg-type]
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+def _schedule(schedule_id: str = WORK) -> Schedule:
+    data = load_fixture("schedules_hz_1.json")
+    return next(
+        Schedule.from_api(s) for s in data["scheduleData"] if s["id"] == schedule_id
+    )
+
+
+# --- reading ----------------------------------------------------------------
+
+
+def test_get_rooms():
+    session = FakeSession()
+    session.queue(body=load_fixture("rooms.json"))
+    rooms = _run(_client(session).get_rooms())
+    assert [r.name for r in rooms] == ["Living Room", "Attic", "Pantry"]
+    call = session.calls[0]
+    assert (call.method, call.url) == ("GET", f"{BASE}/rooms")
+    assert call.headers["api-version"] == "3.2"
+    assert call.json is None
+    assert call.ssl is False
+
+
+def test_get_rooms_not_a_list():
+    session = FakeSession()
+    session.queue(body={"rooms": []})
+    with pytest.raises(BoschShcInvalidResponseError):
+        _run(_client(session).get_rooms())
+
+
+def test_get_room_schedules():
+    session = FakeSession()
+    session.queue(body=load_fixture("schedules_hz_1.json"))
+    room = _run(_client(session).get_room_schedules("hz_1"))
+    assert room.active_schedule_id == WORK
+    assert len(room.schedules) == 4
+    assert session.calls[0].url == (
+        f"{BASE}/climate/schedule/roomClimateControl_hz_1/HEATING"
+    )
+
+
+def test_get_room_schedules_empty_room():
+    session = FakeSession()
+    session.queue(body=load_fixture("schedules_hz_3.json"))
+    room = _run(_client(session).get_room_schedules("hz_3"))
+    assert room.schedules == ()
+    assert room.active_schedule_id is None
+
+
+def test_get_room_schedules_malformed_data():
+    session = FakeSession()
+    session.queue(body={"scheduleData": [{"profiles": []}]})
+    with pytest.raises(BoschShcInvalidResponseError, match="without id"):
+        _run(_client(session).get_room_schedules("hz_1"))
+
+
+def test_get_climate_state():
+    session = FakeSession()
+    session.queue(body=load_fixture("climate_hz_1.json"))
+    state = _run(_client(session).get_climate_state("hz_1"))
+    assert state.setpoint_temperature == 21.5
+    assert state.next_change.temperature == 18.0
+    assert session.calls[0].url == (
+        f"{BASE}/devices/roomClimateControl_hz_1/services/RoomClimateControl"
+    )
+
+
+def test_get_climate_state_room_without_heating():
+    """Rooms without a thermostat answer 404 (seen 2026-12-08)."""
+    session = FakeSession()
+    session.queue(status=404, body=NOT_FOUND)
+    with pytest.raises(BoschShcResponseError) as info:
+        _run(_client(session).get_climate_state("hz_3"))
+    assert info.value.status == 404
+    assert info.value.error_code == "ENTITY_NOT_FOUND"
+    assert "ENTITY_NOT_FOUND" in str(info.value)
+
+
+# --- writing ----------------------------------------------------------------
+
+
+def _new_week() -> dict[str, tuple[SwitchPoint, ...]]:
+    return dict.fromkeys(DAYS, (SwitchPoint(0, 17.0), SwitchPoint(390, 21.0)))
+
+
+def test_update_schedule_sends_one_object_and_parses_answer():
+    session = FakeSession()
+    answer = load_fixture("schedules_hz_1.json")
+    session.queue(body=answer)
+    schedule = _schedule()
+    room = _run(_client(session).update_schedule("hz_1", schedule, _new_week()))
+    assert len(session.calls) == 1
+    call = session.calls[0]
+    assert (call.method, call.url) == (
+        "PUT",
+        f"{BASE}/climate/schedule/roomClimateControl_hz_1",
+    )
+    assert call.json == schedule.to_api_payload(_new_week())
+    assert call.json["id"] == WORK
+    assert room.active_schedule_id == WORK
+
+
+def test_update_schedule_unchanged_sends_original():
+    session = FakeSession()
+    session.queue(body=load_fixture("schedules_hz_1.json"))
+    schedule = _schedule()
+    _run(_client(session).update_schedule("hz_1", schedule))
+    assert session.calls[0].json == schedule.raw
+
+
+def test_update_schedule_rereads_on_empty_body():
+    session = FakeSession()
+    session.queue(status=200, body="")
+    session.queue(body=load_fixture("schedules_hz_1.json"))
+    room = _run(_client(session).update_schedule("hz_1", _schedule(), _new_week()))
+    assert [c.method for c in session.calls] == ["PUT", "GET"]
+    assert len(room.schedules) == 4
+
+
+def test_update_schedule_refuses_system_schedule():
+    session = FakeSession()
+    with pytest.raises(ScheduleReadOnlyError):
+        _run(_client(session).update_schedule("hz_1", _schedule(SYS), _new_week()))
+    assert session.calls == []
+
+
+def test_update_schedule_validates_before_sending():
+    session = FakeSession()
+    bad = dict.fromkeys(DAYS, (SwitchPoint(0, 17.0), SwitchPoint(10, 21.0)))
+    with pytest.raises(ScheduleValidationError):
+        _run(_client(session).update_schedule("hz_1", _schedule(), bad))
+    assert session.calls == []
+
+
+def test_update_schedule_rejects_odd_schedule_id():
+    raw = load_fixture("schedules_hz_1.json")["scheduleData"][2]
+    raw["id"] = "../../devices"
+    session = FakeSession()
+    with pytest.raises(BoschShcInvalidIdError):
+        _run(_client(session).update_schedule("hz_1", Schedule.from_api(raw)))
+    assert session.calls == []
+
+
+def test_activate_schedule():
+    session = FakeSession()
+    session.queue(status=202, body="")
+    assert _run(_client(session).activate_schedule("hz_7", WORK)) is None
+    call = session.calls[0]
+    assert (call.method, call.url) == (
+        "PUT",
+        f"{BASE}/climate/schedule/roomClimateControl_hz_7/{WORK}/activate",
+    )
+    assert call.json is None
+
+
+# --- guards -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "room_id",
+    ["hz_", "hz_1/../x", "HZ_1", "hz_1\n", "roomClimateControl_hz_1", "", None, 1],
+)
+def test_invalid_room_ids_never_reach_the_session(room_id):
+    session = FakeSession()
+    client = _client(session)
+    for call in (
+        client.get_room_schedules(room_id),
+        client.get_climate_state(room_id),
+        client.activate_schedule(room_id, WORK),
+    ):
+        with pytest.raises(BoschShcInvalidIdError):
+            _run(call)
+    assert session.calls == []
+
+
+@pytest.mark.parametrize(
+    "schedule_id",
+    [
+        "x",
+        f"{WORK}/activate",
+        f"{WORK}\n",
+        "0b1d2e3f4a5b4c6d8e7f901a2b3c4d5e",
+        "",
+        None,
+    ],
+)
+def test_invalid_schedule_ids_never_reach_the_session(schedule_id):
+    session = FakeSession()
+    with pytest.raises(BoschShcInvalidIdError):
+        _run(_client(session).activate_schedule("hz_1", schedule_id))
+    assert session.calls == []
+
+
+def test_uppercase_schedule_id_accepted():
+    session = FakeSession()
+    session.queue(status=202)
+    _run(_client(session).activate_schedule("hz_1", WORK.upper()))
+    assert session.calls[0].url.endswith(f"{WORK.upper()}/activate")
+
+
+def test_invalid_id_error_is_value_error():
+    assert issubclass(BoschShcInvalidIdError, ValueError)
+
+
+# --- host -------------------------------------------------------------------
+
+
+def test_host_can_change_at_runtime():
+    session = FakeSession()
+    session.queue(body=[])
+    client = _client(session)
+    client.host = "192.0.2.31"
+    _run(client.get_rooms())
+    assert session.calls[0].url == "https://192.0.2.31:8444/smarthome/rooms"
+    assert client.host == "192.0.2.31"
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("shc.local", "shc.local"),
+        ("192.0.2.1", "192.0.2.1"),
+        ("fe80::1", "[fe80::1]"),
+        ("[fe80::1]", "[fe80::1]"),
+    ],
+)
+def test_validate_host(host, expected):
+    assert validate_host(host) == expected
+
+
+@pytest.mark.parametrize(
+    "host", ["", "a/b", "a b", "user@host", "host?x", "host#x", None]
+)
+def test_validate_host_rejects(host):
+    with pytest.raises(ValueError, match="Invalid host"):
+        validate_host(host)
+
+
+def test_invalid_host_setter_keeps_old_host():
+    client = _client(FakeSession())
+    with pytest.raises(ValueError, match="Invalid host"):
+        client.host = "evil/path"
+    assert client.host == "192.0.2.10"
+
+
+def test_ipv6_url():
+    session = FakeSession()
+    session.queue(body=[])
+    _run(_client(session, "fe80::1").get_rooms())
+    assert session.calls[0].url == "https://[fe80::1]:8444/smarthome/rooms"
+
+
+# --- error mapping ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        aiohttp.ClientConnectionError("refused"),
+        aiohttp.ServerDisconnectedError(),
+        TimeoutError(),
+        ssl.SSLError("bad certificate"),
+        OSError("no route to host"),
+    ],
+)
+def test_connection_errors(error):
+    session = FakeSession(responses=[error])
+    with pytest.raises(BoschShcConnectionError, match=re.escape("192.0.2.10")):
+        _run(_client(session).get_rooms())
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 500, 503])
+def test_http_errors_carry_status_and_short_body(status):
+    session = FakeSession()
+    session.queue(status=status, body="x" * 1000)
+    with pytest.raises(BoschShcResponseError) as info:
+        _run(_client(session).get_rooms())
+    assert info.value.status == status
+    assert len(info.value.body) == 200
+    assert info.value.error_code is None
+    assert f"HTTP {status}" in str(info.value)
+
+
+def test_http_error_without_body():
+    session = FakeSession()
+    session.queue(status=401, body="")
+    with pytest.raises(BoschShcResponseError, match="no body"):
+        _run(_client(session).get_rooms())
+
+
+def test_non_json_success_body():
+    session = FakeSession()
+    session.queue(body="<html>proxy</html>")
+    with pytest.raises(BoschShcInvalidResponseError, match="not JSON"):
+        _run(_client(session).get_rooms())
+
+
+def test_all_client_errors_share_a_base_class():
+    for error in (
+        BoschShcConnectionError,
+        BoschShcResponseError,
+        BoschShcInvalidResponseError,
+        BoschShcInvalidIdError,
+    ):
+        assert issubclass(error, api.BoschShcError)
+
+
+# --- TLS --------------------------------------------------------------------
+
+
+@pytest.fixture
+def cert_files(tmp_path: Path) -> tuple[Path, Path]:
+    """A throwaway self-signed certificate, generated per test run."""
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        pytest.skip("openssl not on PATH")
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    subprocess.run(
+        [
+            openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", str(key), "-out", str(cert), "-days", "1",
+            "-subj", "/CN=test",
+        ],
+        check=True,
+        capture_output=True,
+    )  # fmt: skip
+    return cert, key
+
+
+def test_ssl_context_with_ca_chain(cert_files):
+    cert, key = cert_files
+    context = build_ssl_context(str(cert), str(key), cert.read_text())
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname is False
+    assert len(context.get_ca_certs()) == 1
+
+
+def test_ssl_context_without_ca_chain(cert_files, monkeypatch):
+    monkeypatch.setattr(api, "load_bosch_ca_chain", lambda: None)
+    cert, key = cert_files
+    context = build_ssl_context(str(cert), str(key))
+    assert context.verify_mode == ssl.CERT_NONE
+    assert context.check_hostname is False
+
+
+def test_ssl_context_missing_cert_file(tmp_path):
+    with pytest.raises(OSError):
+        build_ssl_context(str(tmp_path / "missing.pem"), str(tmp_path / "k.pem"), "")
+
+
+def test_load_bosch_ca_chain_without_boschshcpy(monkeypatch):
+    def missing(name):
+        raise ModuleNotFoundError(name)
+
+    monkeypatch.setattr(api.importlib.resources, "files", missing)
+    assert api.load_bosch_ca_chain() is None

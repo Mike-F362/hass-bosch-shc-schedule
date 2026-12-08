@@ -1,0 +1,412 @@
+"""Tests for the schedule data model (made-up fixtures, real structure)."""
+
+from __future__ import annotations
+
+import copy
+from datetime import UTC, datetime
+
+import pytest
+
+from custom_components.bosch_shc_schedule.models import (
+    DAYS,
+    ClimateState,
+    Room,
+    RoomSchedules,
+    Schedule,
+    ScheduleDataError,
+    ScheduleReadOnlyError,
+    ScheduleValidationError,
+    SwitchPoint,
+    minutes_to_time,
+    profiles_from_ws,
+    profiles_to_ws,
+    schedule_labels,
+    time_to_minutes,
+    validate_profiles,
+)
+from tests.conftest import load_fixture
+
+WORK = "0b1d2e3f-4a5b-4c6d-8e7f-901a2b3c4d5e"
+SYS = "11111111-2222-4333-8444-555555555555"
+UNNAMED = "abcd0001-0000-4000-8000-00000000beef"
+VACATION = "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9"
+
+
+def _room(data=None) -> RoomSchedules:
+    return RoomSchedules.from_api("hz_1", data or load_fixture("schedules_hz_1.json"))
+
+
+def _week(*points: tuple[int, float]) -> dict[str, tuple[SwitchPoint, ...]]:
+    day = tuple(SwitchPoint(m, t) for m, t in points)
+    return dict.fromkeys(DAYS, day)
+
+
+def _ws_week(points: list[dict]) -> dict[str, list[dict]]:
+    return {day: copy.deepcopy(points) for day in DAYS}
+
+
+# --- time helpers ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("minutes", "text"), [(0, "00:00"), (75, "01:15"), (1425, "23:45")]
+)
+def test_time_round_trip(minutes, text):
+    assert minutes_to_time(minutes) == text
+    assert time_to_minutes(text) == minutes
+
+
+@pytest.mark.parametrize("text", ["24:00", "12:60", "1:00", "12:00:00", "", None, 60])
+def test_time_to_minutes_rejects(text):
+    with pytest.raises(ScheduleValidationError):
+        time_to_minutes(text)
+
+
+@pytest.mark.parametrize("minutes", [-1, 1440])
+def test_minutes_to_time_rejects(minutes):
+    with pytest.raises(ScheduleValidationError):
+        minutes_to_time(minutes)
+
+
+# --- parsing ----------------------------------------------------------------
+
+
+def test_parse_room_schedules():
+    room = _room()
+    assert room.room_id == "hz_1"
+    assert room.active_schedule_id == WORK
+    assert room.has_free_slots is True
+    assert [s.id for s in room.schedules] == [VACATION, SYS, WORK, UNNAMED]
+    assert room.active_schedule is room.get(WORK)
+    work = room.get(WORK)
+    assert work.name == "Workday  "
+    assert work.display_name == "Workday"
+    assert work.schedule_type == "CUSTOM"
+    assert list(work.profiles) == list(DAYS)
+    assert work.profiles["MONDAY"][1] == SwitchPoint(330, 21.5)
+    assert work.profiles["MONDAY"][1].time == "05:30"
+    assert room.get(SYS).is_system
+    assert room.get(SYS).is_read_only
+    assert not work.is_read_only
+    assert room.get(UNNAMED).name is None
+    assert room.get(UNNAMED).display_name is None
+
+
+def test_parse_empty_room():
+    room = RoomSchedules.from_api("hz_3", load_fixture("schedules_hz_3.json"))
+    assert room.schedules == ()
+    assert room.active_schedule_id is None
+    assert room.active_schedule is None
+    assert room.labels == {}
+
+
+def test_active_schedule_unknown_id():
+    data = load_fixture("schedules_hz_1.json")
+    data["activeScheduleId"] = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+    assert _room(data).active_schedule is None
+
+
+def test_get_unknown_schedule():
+    assert _room().get("nope") is None
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda d: d.update(scheduleData="x"),
+        lambda d: d["scheduleData"][0].pop("id"),
+        lambda d: d["scheduleData"][0].update(profiles=None),
+        lambda d: d["scheduleData"][0]["profiles"][0].pop("day"),
+        lambda d: d["scheduleData"][0]["profiles"][0].update(switchPoints={}),
+        lambda d: d["scheduleData"][0]["profiles"][0]["switchPoints"][0].pop("value"),
+        lambda d: d["scheduleData"][0]["profiles"][0]["switchPoints"][0].update(
+            startTimeMinutes="0"
+        ),
+        lambda d: d["scheduleData"].append("not an object"),
+    ],
+)
+def test_parse_rejects_malformed(mutate):
+    data = load_fixture("schedules_hz_1.json")
+    mutate(data)
+    with pytest.raises(ScheduleDataError):
+        _room(data)
+
+
+def test_parse_rejects_non_object():
+    with pytest.raises(ScheduleDataError):
+        RoomSchedules.from_api("hz_1", [])
+
+
+def test_parse_rooms():
+    rooms = [Room.from_api(item) for item in load_fixture("rooms.json")]
+    assert rooms[0] == Room("hz_1", "Living Room", "icon_room_living_room")
+    assert [r.id for r in rooms] == ["hz_1", "hz_2", "hz_3"]
+    assert Room.from_api({"id": "hz_9", "name": "  "}).name == "hz_9"
+    with pytest.raises(ScheduleDataError):
+        Room.from_api({"name": "x"})
+
+
+def test_parse_climate_state():
+    state = ClimateState.from_api(load_fixture("climate_hz_1.json"))
+    assert state.operation_mode == "AUTOMATIC"
+    assert state.setpoint_temperature == 21.5
+    assert state.active_schedule_id == WORK
+    assert state.next_change is not None
+    assert state.next_change.time == datetime(2026, 12, 8, 6, 30, tzinfo=UTC)
+    assert state.next_change.temperature == 18.0
+    assert state.next_change.to_ws() == {
+        "time": "2026-12-08T06:30:00+00:00",
+        "temperature": 18.0,
+    }
+
+
+def test_parse_climate_state_from_bare_state():
+    data = load_fixture("climate_hz_1.json")["state"]
+    assert ClimateState.from_api(data).setpoint_temperature == 21.5
+
+
+def test_climate_state_without_next_change():
+    """Seen while a window was open (ventilation mode)."""
+    state = ClimateState.from_api(load_fixture("climate_ventilation.json"))
+    assert state.next_change is None
+    assert state.setpoint_temperature == 8.0
+
+
+def test_climate_state_next_change_fallback_and_garbage():
+    state = {"nextSetPointTemperatureChange": "2026-12-08T06:30:00Z"}
+    change = ClimateState.from_api(state).next_change
+    assert change.time == datetime(2026, 12, 8, 6, 30, tzinfo=UTC)
+    assert change.temperature is None
+    bad = {"nextChange": {"nextSetPointTemperatureChange": "tomorrow"}}
+    assert ClimateState.from_api(bad).next_change is None
+    naive = {"nextChange": {"nextSetPointTemperatureChange": "2026-12-08T06:30:00"}}
+    assert ClimateState.from_api(naive).next_change is None
+    with pytest.raises(ScheduleDataError):
+        ClimateState.from_api("x")
+
+
+# --- write payload --------------------------------------------------------
+
+
+def test_unchanged_payload_equals_original():
+    """Writing a schedule back unchanged must send exactly what was read."""
+    data = load_fixture("schedules_hz_1.json")
+    for raw in data["scheduleData"]:
+        schedule = Schedule.from_api(raw)
+        if schedule.is_read_only:
+            continue
+        assert schedule.to_api_payload() == raw
+
+
+def test_payload_preserves_unknown_fields():
+    raw = load_fixture("schedules_hz_1.json")["scheduleData"][2]
+    raw["futureField"] = {"nested": [1, 2]}
+    raw["attributeExtensionMap"]["Unknown"] = "kept"
+    raw["profiles"][0]["futureDayField"] = True
+    schedule = Schedule.from_api(raw)
+    payload = schedule.to_api_payload(_week((0, 17.0), (360, 20.0)))
+    assert payload["futureField"] == {"nested": [1, 2]}
+    assert payload["attributeExtensionMap"] == {
+        "ScheduleType": "CUSTOM",
+        "ClimateRoomControlMode": "HEATING",
+        "Unknown": "kept",
+    }
+    assert payload["name"] == "Workday  "
+    assert payload["@type"] == "scheduleData"
+    assert payload["id"] == WORK
+    assert payload["profiles"][0]["futureDayField"] is True
+    assert [p["day"] for p in payload["profiles"]] == list(DAYS)
+    assert payload["profiles"][3]["switchPoints"] == [
+        {
+            "startTimeMinutes": 0,
+            "value": {"@type": "temperatureSwitchPointValue", "temperature": 17.0},
+        },
+        {
+            "startTimeMinutes": 360,
+            "value": {"@type": "temperatureSwitchPointValue", "temperature": 20.0},
+        },
+    ]
+
+
+def test_payload_does_not_mutate_schedule():
+    raw = load_fixture("schedules_hz_1.json")["scheduleData"][2]
+    schedule = Schedule.from_api(raw)
+    payload = schedule.to_api_payload(_week((0, 17.0)))
+    payload["attributeExtensionMap"]["ScheduleType"] = "changed"
+    assert schedule.raw == raw
+    assert schedule.profiles["MONDAY"][0] == SwitchPoint(0, 16.0)
+
+
+def test_payload_without_name_and_icon_stays_without():
+    raw = load_fixture("schedules_hz_1.json")["scheduleData"][3]
+    payload = Schedule.from_api(raw).to_api_payload(_week((0, 19.0)))
+    assert "name" not in payload
+    assert "iconId" not in payload
+
+
+def test_payload_refuses_system_schedule():
+    raw = load_fixture("schedules_hz_1.json")["scheduleData"][1]
+    with pytest.raises(ScheduleReadOnlyError):
+        Schedule.from_api(raw).to_api_payload()
+
+
+def test_payload_validates_profiles():
+    raw = load_fixture("schedules_hz_1.json")["scheduleData"][2]
+    with pytest.raises(ScheduleValidationError):
+        Schedule.from_api(raw).to_api_payload(_week((0, 17.2)))
+
+
+def test_with_profiles():
+    schedule = _room().get(WORK)
+    changed = schedule.with_profiles(_week((0, 19.5)))
+    assert changed.profiles["SUNDAY"] == (SwitchPoint(0, 19.5),)
+    assert changed.raw is schedule.raw
+    assert changed.id == schedule.id
+    with pytest.raises(ScheduleValidationError):
+        schedule.with_profiles(_week((15, 19.5)))
+
+
+# --- validation -------------------------------------------------------------
+
+
+def test_valid_profiles_pass():
+    validate_profiles(_week((0, 5.0), (15, 30.0), (1425, 17.5)))
+
+
+@pytest.mark.parametrize(
+    ("profiles", "message"),
+    [
+        ({d: (SwitchPoint(0, 20.0),) for d in DAYS[:-1]}, "Missing day"),
+        (
+            {**_week((0, 20.0)), "HOLIDAY": (SwitchPoint(0, 20.0),)},
+            "Unknown day",
+        ),
+        ({**_week((0, 20.0)), "MONDAY": ()}, "at least one"),
+        (_week((60, 20.0)), "must be 00:00"),
+        (_week((0, 20.0), (360, 21.0), (360, 22.0)), "strictly ascending"),
+        (_week((0, 20.0), (720, 21.0), (360, 22.0)), "strictly ascending"),
+        (_week((0, 20.0), (1440, 21.0)), "outside of the day"),
+        (_week((0, 20.0), (370, 21.0)), "15-minute raster"),
+        (_week((0, 4.5)), "outside of"),
+        (_week((0, 30.5)), "outside of"),
+        (_week((0, 20.25)), "multiple of 0.5"),
+        (_week((0, 20.0), (360, True)), "outside of"),
+    ],
+)
+def test_validation_rules(profiles, message):
+    with pytest.raises(ScheduleValidationError, match=message):
+        validate_profiles(profiles)
+
+
+def test_validation_names_the_day():
+    profiles = {**_week((0, 20.0)), "THURSDAY": (SwitchPoint(0, 31.0),)}
+    with pytest.raises(ScheduleValidationError, match="THURSDAY 00:00"):
+        validate_profiles(profiles)
+
+
+# --- websocket shape --------------------------------------------------------
+
+
+def test_ws_round_trip():
+    schedule = _room().get(WORK)
+    ws = profiles_to_ws(schedule.profiles)
+    assert list(ws) == list(DAYS)
+    assert ws["MONDAY"][1] == {"time": "05:30", "temperature": 21.5}
+    assert profiles_from_ws(ws) == dict(schedule.profiles)
+
+
+def test_profiles_from_ws_accepts_int_temperature():
+    profiles = profiles_from_ws(_ws_week([{"time": "00:00", "temperature": 20}]))
+    assert profiles["MONDAY"] == (SwitchPoint(0, 20.0),)
+    assert isinstance(profiles["MONDAY"][0].temperature, float)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        [],
+        {**_ws_week([{"time": "00:00", "temperature": 20}]), "MONDAY": "x"},
+        _ws_week(["00:00"]),
+        _ws_week([{"time": "00:00"}]),
+        _ws_week([{"time": "00:00", "temperature": "20"}]),
+        _ws_week([{"time": "0:00", "temperature": 20}]),
+        _ws_week(
+            [{"time": "00:00", "temperature": 20}, {"time": "06:10", "temperature": 21}]
+        ),
+    ],
+)
+def test_profiles_from_ws_rejects(data):
+    with pytest.raises(ScheduleValidationError):
+        profiles_from_ws(data)
+
+
+def test_schedule_to_ws():
+    room = _room()
+    labels = room.labels
+    ws = room.get(WORK).to_ws(labels[WORK])
+    assert ws["id"] == WORK
+    assert ws["name"] == "Workday"
+    assert ws["label"] == "Workday"
+    assert ws["type"] == "CUSTOM"
+    assert ws["read_only"] is False
+    assert ws["profiles"]["SATURDAY"][0] == {"time": "00:00", "temperature": 16.0}
+    system = room.get(SYS).to_ws()
+    assert system["read_only"] is True
+    assert "label" not in system
+    assert room.get(UNNAMED).to_ws()["name"] is None
+
+
+# --- labels -----------------------------------------------------------------
+
+
+def test_labels_of_fixture_room():
+    room = _room()
+    assert room.labels == {
+        VACATION: "Vacation",
+        SYS: "System",
+        WORK: "Workday",
+        UNNAMED: "Plan abcd",
+    }
+    assert room.schedule_by_label("Plan abcd").id == UNNAMED
+    assert room.schedule_by_label("Workday  ") is None
+
+
+def _schedule(schedule_id: str, name: str | None, kind: str = "CUSTOM") -> Schedule:
+    raw = {
+        "@type": "scheduleData",
+        "id": schedule_id,
+        "profiles": [],
+        "attributeExtensionMap": {"ScheduleType": kind},
+    }
+    if name is not None:
+        raw["name"] = name
+    return Schedule.from_api(raw)
+
+
+def test_labels_duplicates_get_counters():
+    schedules = [
+        _schedule("a1", "Vacation"),
+        _schedule("a2", "Vacation "),
+        _schedule("a3", " Vacation"),
+        _schedule("a4", "Vacation (2)"),
+        _schedule("a5", "   "),
+        _schedule("a6", None),
+        _schedule("a7", "Named system", "SYSTEM"),
+    ]
+    assert schedule_labels(schedules) == {
+        "a1": "Vacation",
+        "a2": "Vacation (2)",
+        "a3": "Vacation (3)",
+        "a4": "Vacation (2) (2)",
+        "a5": "Plan a5",
+        "a6": "Plan a6",
+        "a7": "System",
+    }
+
+
+def test_labels_two_unnamed_with_same_prefix():
+    schedules = [_schedule("abcd-1", None), _schedule("abcd-2", "")]
+    assert schedule_labels(schedules) == {
+        "abcd-1": "Plan abcd",
+        "abcd-2": "Plan abcd (2)",
+    }

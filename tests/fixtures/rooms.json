@@ -1,0 +1,20 @@
+[
+  {
+    "@type": "room",
+    "id": "hz_1",
+    "iconId": "icon_room_living_room",
+    "name": "Living Room"
+  },
+  {
+    "@type": "room",
+    "id": "hz_2",
+    "iconId": "icon_room_attic",
+    "name": "Attic"
+  },
+  {
+    "@type": "room",
+    "id": "hz_3",
+    "iconId": "icon_room_pantry",
+    "name": "Pantry"
+  }
+]

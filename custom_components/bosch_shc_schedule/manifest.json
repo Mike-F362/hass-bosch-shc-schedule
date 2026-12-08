@@ -1,0 +1,14 @@
+{
+  "domain": "bosch_shc_schedule",
+  "name": "Bosch SHC Schedules",
+  "after_dependencies": ["bosch_shc"],
+  "codeowners": ["@Mike-F362"],
+  "config_flow": true,
+  "dependencies": ["frontend", "http", "websocket_api"],
+  "documentation": "https://github.com/Mike-F362/hass-bosch-shc-schedule",
+  "integration_type": "hub",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/Mike-F362/hass-bosch-shc-schedule/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}

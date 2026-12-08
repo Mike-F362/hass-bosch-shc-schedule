@@ -1,0 +1,812 @@
+{
+  "activeScheduleId": "0b1d2e3f-4a5b-4c6d-8e7f-901a2b3c4d5e",
+  "scheduleData": [
+    {
+      "@type": "scheduleData",
+      "id": "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9",
+      "name": "Vacation",
+      "iconId": "icon_scenario_go_to_vacation",
+      "profiles": [
+        {
+          "day": "MONDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 420,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 20.5
+              }
+            }
+          ]
+        },
+        {
+          "day": "TUESDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 420,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 20.5
+              }
+            }
+          ]
+        },
+        {
+          "day": "WEDNESDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 420,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 20.5
+              }
+            }
+          ]
+        },
+        {
+          "day": "THURSDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 420,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 20.5
+              }
+            }
+          ]
+        },
+        {
+          "day": "FRIDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 420,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 20.5
+              }
+            }
+          ]
+        },
+        {
+          "day": "SATURDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 480,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            },
+            {
+              "startTimeMinutes": 1320,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "SUNDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 480,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            },
+            {
+              "startTimeMinutes": 1320,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            }
+          ]
+        }
+      ],
+      "attributeExtensionMap": {
+        "ScheduleType": "CUSTOM",
+        "ClimateRoomControlMode": "HEATING"
+      }
+    },
+    {
+      "@type": "scheduleData",
+      "id": "11111111-2222-4333-8444-555555555555",
+      "profiles": [
+        {
+          "day": "MONDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 360,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            },
+            {
+              "startTimeMinutes": 480,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 960,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            },
+            {
+              "startTimeMinutes": 1320,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "TUESDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 360,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            },
+            {
+              "startTimeMinutes": 480,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 960,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            },
+            {
+              "startTimeMinutes": 1320,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "WEDNESDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 360,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            },
+            {
+              "startTimeMinutes": 480,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 960,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            },
+            {
+              "startTimeMinutes": 1320,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "THURSDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 360,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            },
+            {
+              "startTimeMinutes": 480,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 960,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            },
+            {
+              "startTimeMinutes": 1320,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "FRIDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 360,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            },
+            {
+              "startTimeMinutes": 480,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 960,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            },
+            {
+              "startTimeMinutes": 1320,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "SATURDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 420,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            },
+            {
+              "startTimeMinutes": 1320,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "SUNDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 420,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            },
+            {
+              "startTimeMinutes": 1320,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            }
+          ]
+        }
+      ],
+      "attributeExtensionMap": {
+        "ScheduleType": "SYSTEM",
+        "ClimateRoomControlMode": "HEATING"
+      }
+    },
+    {
+      "@type": "scheduleData",
+      "id": "0b1d2e3f-4a5b-4c6d-8e7f-901a2b3c4d5e",
+      "name": "Workday  ",
+      "profiles": [
+        {
+          "day": "MONDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 16.0
+              }
+            },
+            {
+              "startTimeMinutes": 330,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.5
+              }
+            },
+            {
+              "startTimeMinutes": 450,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 18.0
+              }
+            },
+            {
+              "startTimeMinutes": 1020,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 22.0
+              }
+            },
+            {
+              "startTimeMinutes": 1290,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 16.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "TUESDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 16.0
+              }
+            },
+            {
+              "startTimeMinutes": 330,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.5
+              }
+            },
+            {
+              "startTimeMinutes": 450,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 18.0
+              }
+            },
+            {
+              "startTimeMinutes": 1020,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 22.0
+              }
+            },
+            {
+              "startTimeMinutes": 1290,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 16.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "WEDNESDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 16.0
+              }
+            },
+            {
+              "startTimeMinutes": 330,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.5
+              }
+            },
+            {
+              "startTimeMinutes": 450,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 18.0
+              }
+            },
+            {
+              "startTimeMinutes": 1020,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 22.0
+              }
+            },
+            {
+              "startTimeMinutes": 1290,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 16.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "THURSDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 16.0
+              }
+            },
+            {
+              "startTimeMinutes": 330,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.5
+              }
+            },
+            {
+              "startTimeMinutes": 450,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 18.0
+              }
+            },
+            {
+              "startTimeMinutes": 1020,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 22.0
+              }
+            },
+            {
+              "startTimeMinutes": 1290,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 16.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "FRIDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 16.0
+              }
+            },
+            {
+              "startTimeMinutes": 330,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.5
+              }
+            },
+            {
+              "startTimeMinutes": 450,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 18.0
+              }
+            },
+            {
+              "startTimeMinutes": 1020,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 22.0
+              }
+            },
+            {
+              "startTimeMinutes": 1290,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 16.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "SATURDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 16.0
+              }
+            },
+            {
+              "startTimeMinutes": 480,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            },
+            {
+              "startTimeMinutes": 1350,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 16.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "SUNDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 16.0
+              }
+            },
+            {
+              "startTimeMinutes": 480,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            },
+            {
+              "startTimeMinutes": 1350,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 16.0
+              }
+            }
+          ]
+        }
+      ],
+      "attributeExtensionMap": {
+        "ScheduleType": "CUSTOM",
+        "ClimateRoomControlMode": "HEATING"
+      }
+    },
+    {
+      "@type": "scheduleData",
+      "id": "abcd0001-0000-4000-8000-00000000beef",
+      "profiles": [
+        {
+          "day": "MONDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 18.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "TUESDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 18.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "WEDNESDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 18.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "THURSDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 18.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "FRIDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 18.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "SATURDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 18.0
+              }
+            },
+            {
+              "startTimeMinutes": 690,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 22.0
+              }
+            },
+            {
+              "startTimeMinutes": 795,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 18.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "SUNDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 18.0
+              }
+            },
+            {
+              "startTimeMinutes": 690,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 22.0
+              }
+            },
+            {
+              "startTimeMinutes": 795,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 18.0
+              }
+            }
+          ]
+        }
+      ],
+      "attributeExtensionMap": {
+        "ScheduleType": "CUSTOM",
+        "ClimateRoomControlMode": "HEATING"
+      }
+    }
+  ],
+  "hasFreeScheduleSlots": true
+}

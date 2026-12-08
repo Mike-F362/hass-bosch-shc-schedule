@@ -1,0 +1,38 @@
+{
+  "@type": "DeviceServiceData",
+  "id": "RoomClimateControl",
+  "deviceId": "roomClimateControl_hz_1",
+  "state": {
+    "@type": "climateControlState",
+    "operationMode": "AUTOMATIC",
+    "setpointTemperature": 21.5,
+    "ventilationMode": false,
+    "low": false,
+    "boostMode": false,
+    "summerMode": false,
+    "supportsBoostMode": true,
+    "roomControlMode": "HEATING",
+    "activeScheduleId": "0b1d2e3f-4a5b-4c6d-8e7f-901a2b3c4d5e",
+    "setPointTemperatureOffset": 0.0,
+    "isSetPointTemperatureOffsetActive": false,
+    "setPointTemperatureOffsetActiveValue": 0.0,
+    "nextSetPointTemperatureChange": "2026-12-08T06:30:00Z",
+    "nextChange": {
+      "nextSetpointTemperature": 18.0,
+      "nextOperationMode": "AUTOMATIC",
+      "nextSetPointTemperatureChange": "2026-12-08T06:30:00Z"
+    },
+    "hasDemand": true,
+    "away": false
+  },
+  "operations": [
+    "endVentilation",
+    "endAwayMode",
+    "incrementSetpointTemperature",
+    "decrementSetpointTemperature",
+    "startAwayMode",
+    "endCustomDuration",
+    "startCustomDuration"
+  ],
+  "path": "/devices/roomClimateControl_hz_1/services/RoomClimateControl"
+}
