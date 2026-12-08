@@ -1,0 +1,84 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Bosch SHC Heizpläne",
+        "description": "Woher soll die Verbindung zum Smart Home Controller kommen?",
+        "menu_options": {
+          "bosch_shc": "Aus der Integration Bosch SHC (empfohlen)",
+          "manual": "Host und Zertifikat eingeben"
+        }
+      },
+      "bosch_shc": {
+        "title": "Integration Bosch SHC verwenden",
+        "description": "Host und Client-Zertifikat werden bei jedem Start aus dem gewählten Bosch-SHC-Eintrag übernommen; eine neue Controller-Adresse dort wird also automatisch übernommen.",
+        "data": {
+          "bosch_shc_entry_id": "Controller"
+        }
+      },
+      "manual": {
+        "title": "Verbindung eingeben",
+        "description": "Das Client-Zertifikat muss beim Controller bereits registriert sein (zum Beispiel durch die Integration Bosch SHC). Relative Pfade beziehen sich auf den Konfigurationsordner von Home Assistant.",
+        "data": {
+          "host": "Host",
+          "ssl_certificate": "Client-Zertifikat (PEM-Datei)",
+          "ssl_key": "Privater Schlüssel (PEM-Datei)"
+        },
+        "data_description": {
+          "host": "IP-Adresse oder Hostname des Smart Home Controllers.",
+          "ssl_certificate": "Zum Beispiel bosch_shc/bosch_shc-cert.pem",
+          "ssl_key": "Zum Beispiel bosch_shc/bosch_shc-key.pem"
+        }
+      }
+    },
+    "error": {
+      "bosch_shc_entry_missing": "Der gewählte Bosch-SHC-Eintrag existiert nicht mehr.",
+      "cannot_connect": "Der Controller ist nicht erreichbar oder akzeptiert das Zertifikat nicht.",
+      "invalid_certificate": "Client-Zertifikat oder Schlüssel lassen sich nicht laden.",
+      "invalid_host": "Der Host ist keine gültige IP-Adresse und kein gültiger Hostname."
+    },
+    "abort": {
+      "already_configured": "Dieser Controller ist bereits eingerichtet."
+    }
+  },
+  "entity": {
+    "select": {
+      "heating_schedule": {
+        "name": "Heizplan"
+      }
+    },
+    "sensor": {
+      "heating_next_change": {
+        "name": "Nächster Heizwechsel",
+        "state_attributes": {
+          "next_temperature": {
+            "name": "Nächste Temperatur"
+          },
+          "active_schedule": {
+            "name": "Aktiver Heizplan"
+          }
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "bosch_shc_entry_missing": {
+      "message": "Der Bosch-SHC-Eintrag, dem diese Integration folgt, existiert nicht mehr. Diesen Eintrag entfernen und neu einrichten."
+    },
+    "invalid_certificate": {
+      "message": "Client-Zertifikat oder Schlüssel lassen sich nicht laden: {error}"
+    },
+    "invalid_host": {
+      "message": "Der Host {host} ist keine gültige IP-Adresse und kein gültiger Hostname."
+    },
+    "update_failed": {
+      "message": "Lesen der Heizpläne fehlgeschlagen: {error}"
+    },
+    "unknown_schedule": {
+      "message": "In diesem Raum gibt es keinen Heizplan {option}."
+    },
+    "activate_failed": {
+      "message": "Aktivieren des Heizplans {option} fehlgeschlagen: {error}"
+    }
+  }
+}

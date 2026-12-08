@@ -193,6 +193,20 @@ class BoschShcScheduleClient:
             raise BoschShcInvalidResponseError("GET /rooms did not return a list")
         return [self._parse(Room.from_api, item) for item in data]
 
+    async def get_controller_id(self) -> str:
+        """Return the controller's MAC address, e.g. ``64-da-a0-00-00-00``.
+
+        ``bosch_shc`` uses the same value as unique id of its config entry,
+        so both integrations identify one controller the same way.
+        """
+        data = await self._request("GET", "/public/information")
+        mac = data.get("macAddress") if isinstance(data, Mapping) else None
+        if not isinstance(mac, str) or not mac:
+            raise BoschShcInvalidResponseError(
+                "GET /public/information did not return a macAddress"
+            )
+        return mac
+
     async def get_room_schedules(self, room_id: str) -> RoomSchedules:
         """Return the heating schedules of a room.
 

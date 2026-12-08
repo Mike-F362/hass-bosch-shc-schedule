@@ -1,0 +1,9 @@
+# Home Assistant tests (tests_integration/), in their own virtual environment
+# because tests/ runs without Home Assistant:
+#   python -m venv .venv-ha
+#   .venv-ha/Scripts/python.exe -m pip install -r requirements-test-ha.txt
+#   .venv-ha/Scripts/python.exe -m pytest -c tests_integration/pytest.ini
+# Pin homeassistant to the version in use; it needs Python >= 3.14.2 from
+# 2026.3 on (2026.2.3 is the newest that runs on Python 3.14.0).
+homeassistant
+pytest-homeassistant-custom-component

@@ -18,3 +18,18 @@ API_VERSION: Final = "3.2"
 REQUEST_TIMEOUT_SECONDS: Final = 10.0
 
 DEFAULT_SCAN_INTERVAL: Final = timedelta(minutes=5)
+
+# The room list changes rarely (rooms are added in the Bosch app); schedules
+# and climate state are read on every update.
+ROOMS_REFRESH_INTERVAL: Final = timedelta(hours=1)
+
+# Config entry data. An entry either follows a bosch_shc entry (only its id is
+# stored, host and certificate are read from it at setup) or carries the
+# connection itself (manual setup). The certificate keys match bosch_shc's.
+CONF_BOSCH_SHC_ENTRY_ID: Final = "bosch_shc_entry_id"
+CONF_SSL_CERTIFICATE: Final = "ssl_certificate"
+CONF_SSL_KEY: Final = "ssl_key"
+
+# Answer of the climate service for rooms without heating (seen 2026-12-08).
+HTTP_NOT_FOUND: Final = 404
+ERROR_ENTITY_NOT_FOUND: Final = "ENTITY_NOT_FOUND"

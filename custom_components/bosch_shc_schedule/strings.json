@@ -1,0 +1,84 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Bosch SHC Schedules",
+        "description": "Where should the connection to the Smart Home Controller come from?",
+        "menu_options": {
+          "bosch_shc": "From the Bosch SHC integration (recommended)",
+          "manual": "Enter host and certificate"
+        }
+      },
+      "bosch_shc": {
+        "title": "Use the Bosch SHC integration",
+        "description": "Host and client certificate are taken from the selected Bosch SHC entry at every start, so a new controller address there is followed automatically.",
+        "data": {
+          "bosch_shc_entry_id": "Controller"
+        }
+      },
+      "manual": {
+        "title": "Enter the connection",
+        "description": "The client certificate must already be registered with the controller (for example by the Bosch SHC integration). Relative paths are resolved against the Home Assistant configuration folder.",
+        "data": {
+          "host": "Host",
+          "ssl_certificate": "Client certificate (PEM file)",
+          "ssl_key": "Private key (PEM file)"
+        },
+        "data_description": {
+          "host": "IP address or host name of the Smart Home Controller.",
+          "ssl_certificate": "For example bosch_shc/bosch_shc-cert.pem",
+          "ssl_key": "For example bosch_shc/bosch_shc-key.pem"
+        }
+      }
+    },
+    "error": {
+      "bosch_shc_entry_missing": "The selected Bosch SHC entry no longer exists.",
+      "cannot_connect": "The controller cannot be reached or does not accept the certificate.",
+      "invalid_certificate": "The client certificate or key cannot be loaded.",
+      "invalid_host": "The host is not a valid IP address or host name."
+    },
+    "abort": {
+      "already_configured": "This controller is already set up."
+    }
+  },
+  "entity": {
+    "select": {
+      "heating_schedule": {
+        "name": "Heating schedule"
+      }
+    },
+    "sensor": {
+      "heating_next_change": {
+        "name": "Next heating change",
+        "state_attributes": {
+          "next_temperature": {
+            "name": "Next temperature"
+          },
+          "active_schedule": {
+            "name": "Active schedule"
+          }
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "bosch_shc_entry_missing": {
+      "message": "The Bosch SHC entry this integration follows no longer exists. Remove this entry and set it up again."
+    },
+    "invalid_certificate": {
+      "message": "The client certificate or key cannot be loaded: {error}"
+    },
+    "invalid_host": {
+      "message": "The host {host} is not a valid IP address or host name."
+    },
+    "update_failed": {
+      "message": "Reading the heating schedules failed: {error}"
+    },
+    "unknown_schedule": {
+      "message": "There is no heating schedule {option} in this room."
+    },
+    "activate_failed": {
+      "message": "Activating the heating schedule {option} failed: {error}"
+    }
+  }
+}

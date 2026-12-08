@@ -37,7 +37,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = [
+"{tests,tests_integration}/*" = [
     # Test names are the documentation; a docstring is added only where the
     # *reason* for the test is not obvious from its name.
     "D100", "D101", "D102", "D103", "D104",
@@ -45,6 +45,11 @@ ignore = [
     # in the body - that is how fixtures work, not an unused argument.
     "ARG001", "ARG002",
 ]
+# Home Assistant calls platform setup and config flow steps with a fixed
+# signature (hass, user_input, ...), whether the function uses them or not.
+"custom_components/bosch_shc_schedule/config_flow.py" = ["ARG002"]
+"custom_components/bosch_shc_schedule/select.py" = ["ARG001"]
+"custom_components/bosch_shc_schedule/sensor.py" = ["ARG001"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["custom_components"]
