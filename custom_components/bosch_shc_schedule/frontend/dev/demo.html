@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="de" class="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -15,7 +15,7 @@
       font-family: Roboto, "Segoe UI", system-ui, sans-serif; font-size: 14px;
       background: var(--primary-background-color); color: var(--primary-text-color);
     }
-    body.light {
+    html.light {
       --primary-color: #03a9f4; --text-primary-color: #fff;
       --primary-background-color: #fafafa; --secondary-background-color: #e5e5e5;
       --card-background-color: #fff; --primary-text-color: #212121; --secondary-text-color: #727272;
@@ -23,7 +23,7 @@
       --success-color: #43a047; --info-color: #039be5;
       --ha-card-box-shadow: none; --ha-card-border-radius: 12px; color-scheme: light;
     }
-    body.dark {
+    html.dark {
       --primary-color: #03a9f4; --text-primary-color: #fff;
       --primary-background-color: #111111; --secondary-background-color: #282828;
       --card-background-color: #1c1c1c; --primary-text-color: #e1e1e1; --secondary-text-color: #9b9b9b;
@@ -43,7 +43,7 @@
     #wrap { max-width: 100%; }
   </style>
 </head>
-<body class="light">
+<body>
   <div class="controls">
     <label><input type="checkbox" id="admin" checked> Admin</label>
     <label><input type="checkbox" id="dark"> Dark</label>
@@ -174,7 +174,7 @@
       hass = {
         user: { name: "Demo", is_admin: document.getElementById("admin").checked },
         language: lang,
-        locale: { language: lang },
+        locale: { language: lang, number_format: "language", time_format: "language" },
         states: {},
         callWS,
       };
@@ -187,7 +187,7 @@
     document.getElementById("admin").addEventListener("change", pushHass);
     document.getElementById("lang").addEventListener("change", pushHass);
     document.getElementById("dark").addEventListener("change", (ev) => {
-      document.body.className = ev.target.checked ? "dark" : "light";
+      document.documentElement.className = ev.target.checked ? "dark" : "light";
     });
     document.getElementById("width").addEventListener("change", (ev) => {
       document.getElementById("wrap").style.maxWidth = ev.target.value ? `${ev.target.value}px` : "100%";

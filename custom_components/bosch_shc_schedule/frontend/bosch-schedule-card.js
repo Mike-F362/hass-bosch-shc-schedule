@@ -7,9 +7,9 @@
  * Single file, no build step, no external imports. Served by the integration.
  *
  * Websocket commands used:
- *   bosch_shc_schedule/rooms                                  -> [room]
+ *   bosch_shc_schedule/rooms                                     -> [room]
  *   bosch_shc_schedule/update   {room_id, schedule_id, profiles} -> room (admin)
- *   bosch_shc_schedule/activate {room_id, schedule_id}          -> room (admin)
+ *   bosch_shc_schedule/activate {room_id, schedule_id}           -> room (admin)
  *
  * room = {room_id, name, active_schedule_id, has_free_slots,
  *         next_change: {time, temperature} | null,
@@ -19,17 +19,27 @@
   "use strict";
 
   const CARD_TYPE = "bosch-schedule-card";
-  const CARD_VERSION = "0.1.0";
+  const CARD_VERSION = "0.2.0";
+  const DOCUMENTATION_URL = "https://github.com/Mike-F362/hass-bosch-shc-schedule";
 
   const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
-  const MINUTES_PER_DAY = 1440;
+  const SYSTEM_SCHEDULE_TYPE = "SYSTEM";
+  const MINUTES_PER_HOUR = 60;
+  const HOURS_PER_DAY = 24;
+  const MINUTES_PER_DAY = HOURS_PER_DAY * MINUTES_PER_HOUR;
+  const MS_PER_MINUTE = 60000;
   const RASTER_MINUTES = 15;
+  const MINUTE_CHOICES = [0, 15, 30, 45];
   const MIN_TEMP = 5;
   const MAX_TEMP = 30;
   const TEMP_STEP = 0.5;
   const DEFAULT_TEMP = 20;
+  const FLOAT_TOLERANCE = 1e-9;
+  const AXIS_LABEL_STEP_HOURS = 3;
   const REFRESH_MIN_INTERVAL_MS = 10000;
   const SUCCESS_NOTICE_MS = 4000;
+  const NBSP = " ";
+  const DEGREE = `${NBSP}°C`;
 
   const STRINGS = {
     en: {
@@ -46,8 +56,8 @@
       next_change: "Next change",
       unnamed: "(unnamed)",
       loading: "Loading schedules…",
-      refresh: "Reload",
-      retry: "Retry",
+      refresh: "Reload schedules",
+      retry: "Try again",
       load_error: "Could not load schedules: {msg}",
       no_rooms: "No rooms with heating schedules found.",
       no_schedules: "This room has no heating schedules.",
@@ -59,47 +69,50 @@
       activating: "Activating…",
       activate_dirty: "Save or discard your changes before activating.",
       activated: "Schedule “{schedule}” is now active.",
-      activate_error: "Activation failed: {msg}",
+      activate_error: "Activation failed: {msg}. Try again.",
       cancel: "Cancel",
       hint_edit: "Tap a day to edit it.",
       hint_view: "Tap a day to see its switch points.",
       close: "Close",
-      time: "Time",
-      temperature: "Temperature",
-      hour: "Hour",
-      minute: "Minute",
+      close_day: "Close {day}",
+      day_has_errors: "contains errors",
+      hour_n: "Hour of switch point {n}",
+      minute_n: "Minute of switch point {n}",
+      temperature_n: "Temperature of switch point {n} in °C",
+      decrease_n: "Lower temperature of switch point {n}",
+      increase_n: "Raise temperature of switch point {n}",
+      delete_n: "Delete switch point {n}",
       add_point: "Add switch point",
-      delete_point: "Delete switch point {n}",
-      decrease: "Decrease temperature",
-      increase: "Increase temperature",
-      no_room_for_point: "No free 15-minute slot left on this day.",
+      no_room_for_point: "No free 15-minute slot left on this day. Delete or move a switch point first.",
       first_fixed: "The first switch point is fixed at 00:00.",
       until: "until {time}",
       copy_to: "Copy this day to",
       copy_all: "All",
       copy_none_btn: "None",
-      copy_btn: "Copy",
+      copy_btn: "Copy day",
       copied: "Copied to {days}. Not saved yet.",
-      copy_none: "Select at least one day.",
+      copy_none: "Select at least one day to copy to.",
       copy_invalid: "Fix the errors of this day before copying it.",
       unsaved: "Unsaved changes",
       save: "Save",
       saving: "Saving…",
       discard: "Discard",
+      discard_confirm: "Discard all unsaved changes to this schedule?",
+      discard_yes: "Yes, discard",
       saved: "Schedule saved.",
-      save_invalid: "Cannot save: fix the errors listed above.",
-      save_error: "Saving failed: {msg}",
+      save_invalid: "Cannot save yet: fix the marked errors first.",
+      save_error: "Saving failed: {msg}. Your changes are kept – try again.",
       switch_confirm: "Discard the unsaved changes to “{schedule}”?",
       switch_yes: "Discard and switch",
       no_data: "no data",
-      err_empty: "The day has no switch points.",
+      err_empty: "The day has no switch points. Add one.",
       err_first: "The first switch point must be at 00:00.",
-      err_time: "Switch point {n}: invalid time.",
-      err_raster: "Switch point {n}: {time} is not on the 15-minute raster.",
+      err_time: "Switch point {n}: invalid time. Pick hour and minute.",
+      err_raster: "Switch point {n}: {time} is not on the 15-minute raster. Pick :00, :15, :30 or :45.",
       err_order: "Switch point {n}: {time} must be later than {prev}.",
-      err_temp_missing: "Switch point {n}: temperature is missing or not a number.",
-      err_temp_range: "Switch point {n}: {temp} °C is outside 5–30 °C.",
-      err_temp_step: "Switch point {n}: {temp} °C is not a multiple of 0.5 °C.",
+      err_temp_missing: `Switch point {n}: enter a temperature between 5 and 30${DEGREE}.`,
+      err_temp_range: `Switch point {n}: {temp}${DEGREE} is outside the allowed 5–⁠30${DEGREE}.`,
+      err_temp_step: `Switch point {n}: {temp}${DEGREE} is not allowed; use steps of 0.5${DEGREE}.`,
       days_long: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
       days_short: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
       card_name: "Bosch heating schedules",
@@ -120,7 +133,7 @@
       next_change: "Nächster Wechsel",
       unnamed: "(ohne Name)",
       loading: "Heizpläne werden geladen …",
-      refresh: "Neu laden",
+      refresh: "Heizpläne neu laden",
       retry: "Erneut versuchen",
       load_error: "Heizpläne konnten nicht geladen werden: {msg}",
       no_rooms: "Keine Räume mit Heizplänen gefunden.",
@@ -133,47 +146,51 @@
       activating: "Wird aktiviert …",
       activate_dirty: "Vor dem Aktivieren speichern oder verwerfen.",
       activated: "Plan „{schedule}“ ist jetzt aktiv.",
-      activate_error: "Aktivieren fehlgeschlagen: {msg}",
+      activate_error: "Aktivieren fehlgeschlagen: {msg}. Versuche es erneut.",
       cancel: "Abbrechen",
       hint_edit: "Tippe auf einen Tag, um ihn zu bearbeiten.",
       hint_view: "Tippe auf einen Tag, um seine Schaltpunkte zu sehen.",
       close: "Schließen",
-      time: "Zeit",
-      temperature: "Temperatur",
-      hour: "Stunde",
-      minute: "Minute",
+      close_day: "{day} schließen",
+      day_has_errors: "enthält Fehler",
+      hour_n: "Stunde von Schaltpunkt {n}",
+      minute_n: "Minute von Schaltpunkt {n}",
+      temperature_n: "Temperatur von Schaltpunkt {n} in °C",
+      decrease_n: "Temperatur von Schaltpunkt {n} senken",
+      increase_n: "Temperatur von Schaltpunkt {n} erhöhen",
+      delete_n: "Schaltpunkt {n} löschen",
       add_point: "Schaltpunkt hinzufügen",
-      delete_point: "Schaltpunkt {n} löschen",
-      decrease: "Temperatur senken",
-      increase: "Temperatur erhöhen",
-      no_room_for_point: "An diesem Tag ist kein 15-Minuten-Platz mehr frei.",
+      no_room_for_point:
+        "An diesem Tag ist kein 15-Minuten-Platz mehr frei. Lösche oder verschiebe zuerst einen Schaltpunkt.",
       first_fixed: "Der erste Schaltpunkt liegt fest auf 00:00.",
       until: "bis {time}",
       copy_to: "Diesen Tag kopieren nach",
       copy_all: "Alle",
       copy_none_btn: "Keine",
-      copy_btn: "Kopieren",
+      copy_btn: "Tag kopieren",
       copied: "Nach {days} kopiert. Noch nicht gespeichert.",
-      copy_none: "Mindestens einen Tag auswählen.",
-      copy_invalid: "Erst die Fehler dieses Tages beheben, dann kopieren.",
+      copy_none: "Wähle mindestens einen Tag als Ziel.",
+      copy_invalid: "Behebe zuerst die Fehler dieses Tages, dann kopieren.",
       unsaved: "Ungespeicherte Änderungen",
       save: "Speichern",
       saving: "Wird gespeichert …",
       discard: "Verwerfen",
+      discard_confirm: "Alle ungespeicherten Änderungen an diesem Plan verwerfen?",
+      discard_yes: "Ja, verwerfen",
       saved: "Plan gespeichert.",
-      save_invalid: "Speichern nicht möglich: Bitte die Fehler oben beheben.",
-      save_error: "Speichern fehlgeschlagen: {msg}",
+      save_invalid: "Speichern noch nicht möglich: Behebe zuerst die markierten Fehler.",
+      save_error: "Speichern fehlgeschlagen: {msg}. Deine Änderungen bleiben erhalten – versuche es erneut.",
       switch_confirm: "Ungespeicherte Änderungen an „{schedule}“ verwerfen?",
       switch_yes: "Verwerfen und wechseln",
       no_data: "keine Daten",
-      err_empty: "Der Tag hat keine Schaltpunkte.",
+      err_empty: "Der Tag hat keine Schaltpunkte. Füge einen hinzu.",
       err_first: "Der erste Schaltpunkt muss auf 00:00 liegen.",
-      err_time: "Schaltpunkt {n}: ungültige Zeit.",
-      err_raster: "Schaltpunkt {n}: {time} liegt nicht im 15-Minuten-Raster.",
+      err_time: "Schaltpunkt {n}: ungültige Zeit. Wähle Stunde und Minute.",
+      err_raster: "Schaltpunkt {n}: {time} liegt nicht im 15-Minuten-Raster. Wähle :00, :15, :30 oder :45.",
       err_order: "Schaltpunkt {n}: {time} muss später als {prev} sein.",
-      err_temp_missing: "Schaltpunkt {n}: Temperatur fehlt oder ist keine Zahl.",
-      err_temp_range: "Schaltpunkt {n}: {temp} °C liegt außerhalb von 5–30 °C.",
-      err_temp_step: "Schaltpunkt {n}: {temp} °C ist kein Vielfaches von 0,5 °C.",
+      err_temp_missing: `Schaltpunkt {n}: Gib eine Temperatur zwischen 5 und 30${DEGREE} ein.`,
+      err_temp_range: `Schaltpunkt {n}: {temp}${DEGREE} liegt außerhalb der erlaubten 5–⁠30${DEGREE}.`,
+      err_temp_step: `Schaltpunkt {n}: {temp}${DEGREE} ist nicht erlaubt; nur Schritte von 0,5${DEGREE}.`,
       days_long: ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"],
       days_short: ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"],
       card_name: "Bosch-Heizpläne",
@@ -186,22 +203,25 @@
   // text color on top of each segment is picked for contrast.
   const TEMP_STOPS = [
     [5, [63, 81, 181]],
-    [12, [33, 150, 243]],
+    [12, [25, 118, 210]],
     [16, [0, 172, 193]],
     [18, [124, 179, 66]],
     [20, [255, 193, 7]],
     [22, [255, 138, 0]],
-    [24, [244, 67, 54]],
+    [24, [211, 47, 47]],
     [30, [183, 28, 28]],
   ];
+  const DARK_TEXT = { css: "#000000", rgb: [0, 0, 0] }; // pure black closes the contrast gap of mid-luminance colors
+  const LIGHT_TEXT = { css: "#ffffff", rgb: [255, 255, 255] };
+  const UNKNOWN_TEMP_RGB = [158, 158, 158];
 
-  // ---------------------------------------------------------------- helpers
+  // ------------------------------------------------------- text and markup
 
-  function pickLang(code) {
+  function pickLanguage(code) {
     return String(code || "").toLowerCase().startsWith("de") ? "de" : "en";
   }
 
-  function format(template, params) {
+  function fillTemplate(template, params) {
     return String(template).replace(/\{(\w+)\}/g, (match, key) =>
       params && params[key] !== undefined ? String(params[key]) : match,
     );
@@ -216,27 +236,142 @@
       .replace(/'/g, "&#39;");
   }
 
+  function decorativeIcon(symbol) {
+    return `<span aria-hidden="true">${symbol}</span>`;
+  }
+
+  /** Render a button; `labelHtml` must already be escaped. */
+  function renderButton({ action, labelHtml, className = "", focusKey = action, disabled = false, ariaLabel, data = {} }) {
+    const dataAttrs = Object.entries(data)
+      .map(([key, value]) => ` data-${key}="${escapeHtml(value)}"`)
+      .join("");
+    const labelAttrs = ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}" title="${escapeHtml(ariaLabel)}"` : "";
+    return `<button type="button" class="${className}" data-action="${action}" data-focus="${escapeHtml(
+      focusKey,
+    )}"${dataAttrs}${labelAttrs}${disabled ? " disabled" : ""}>${labelHtml}</button>`;
+  }
+
+  function renderMessage(kind, textHtml, actionsHtml = "") {
+    const actions = actionsHtml ? `<span class="actions">${actionsHtml}</span>` : "";
+    return `<div class="bar-msg ${kind}"><span class="text">${textHtml}</span>${actions}</div>`;
+  }
+
+  function renderErrorList(messages) {
+    if (!messages.length) return "";
+    return `<ul class="errors">${messages.map((message) => `<li>${escapeHtml(message)}</li>`).join("")}</ul>`;
+  }
+
+  function renderAxis() {
+    let labels = "";
+    for (let hour = 0; hour <= HOURS_PER_DAY; hour += AXIS_LABEL_STEP_HOURS) {
+      const classes = ["lbl"];
+      if (hour % (2 * AXIS_LABEL_STEP_HOURS) !== 0) classes.push("minor");
+      if (hour === 0) classes.push("first");
+      if (hour === HOURS_PER_DAY) classes.push("last");
+      labels += `<span class="${classes.join(" ")}" style="left:${(hour / HOURS_PER_DAY) * 100}%">${hour}</span>`;
+    }
+    return `<div class="axis" aria-hidden="true">${labels}<div class="ticks"></div></div>`;
+  }
+
+  function errorMessage(err) {
+    if (!err) return "?";
+    if (typeof err === "string") return err;
+    return err.message || err.code || err.error || JSON.stringify(err);
+  }
+
+  // ------------------------------------------------------ time and numbers
+
   /** Parse "HH:MM" into minutes after midnight, or null when malformed. */
   function parseTime(value) {
     const match = /^(\d{1,2}):(\d{2})$/.exec(String(value ?? ""));
     if (!match) return null;
     const hours = Number(match[1]);
     const minutes = Number(match[2]);
-    if (hours > 23 || minutes > 59) return null;
-    return hours * 60 + minutes;
+    if (hours >= HOURS_PER_DAY || minutes >= MINUTES_PER_HOUR) return null;
+    return hours * MINUTES_PER_HOUR + minutes;
   }
 
   function formatTime(minutes) {
-    const hours = Math.floor(minutes / 60);
-    const rest = minutes % 60;
+    const hours = Math.floor(minutes / MINUTES_PER_HOUR);
+    const rest = minutes % MINUTES_PER_HOUR;
     return `${String(hours).padStart(2, "0")}:${String(rest).padStart(2, "0")}`;
   }
 
-  function toTemp(value) {
+  /** Accept numbers and strings with "." or "," as decimal separator. */
+  function parseTemperature(value) {
     if (value === null || value === undefined || value === "") return null;
-    const number = typeof value === "number" ? value : Number(String(value).replace(",", "."));
+    const number = typeof value === "number" ? value : Number(String(value).trim().replace(",", "."));
     return Number.isFinite(number) ? number : null;
   }
+
+  function isOnTemperatureGrid(temp) {
+    const steps = temp / TEMP_STEP;
+    return Math.abs(steps - Math.round(steps)) < FLOAT_TOLERANCE;
+  }
+
+  function clamp(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+  }
+
+  /** Next temperature for the -/+ buttons; off-grid values snap in the chosen direction. */
+  function stepTemperature(current, direction) {
+    const base = Number.isFinite(current) ? current : DEFAULT_TEMP;
+    const steps = base / TEMP_STEP;
+    let nextSteps;
+    if (isOnTemperatureGrid(base)) nextSteps = Math.round(steps) + direction;
+    else nextSteps = direction > 0 ? Math.ceil(steps) : Math.floor(steps);
+    return clamp(Math.round(nextSteps * TEMP_STEP * 10) / 10, MIN_TEMP, MAX_TEMP);
+  }
+
+  function currentMinuteStamp() {
+    return Math.floor(Date.now() / MS_PER_MINUTE);
+  }
+
+  function nowInWeek() {
+    const now = new Date();
+    return {
+      dayIndex: (now.getDay() + 6) % 7, // JS weeks start on Sunday, DAYS on Monday
+      minutes: now.getHours() * MINUTES_PER_HOUR + now.getMinutes(),
+    };
+  }
+
+  const numberFormats = new Map();
+
+  function numberFormat(locale, minFraction) {
+    const key = `${locale || ""}|${minFraction}`;
+    if (!numberFormats.has(key)) {
+      numberFormats.set(
+        key,
+        new Intl.NumberFormat(locale, { minimumFractionDigits: minFraction, maximumFractionDigits: 1 }),
+      );
+    }
+    return numberFormats.get(key);
+  }
+
+  /** Map Home Assistant's number_format setting to an Intl locale. */
+  function numberLocale(haLocale) {
+    switch (haLocale.number_format) {
+      case "comma_decimal":
+        return "en-US";
+      case "decimal_comma":
+        return "de-DE";
+      case "space_comma":
+        return "fr-FR";
+      case "system":
+        return undefined;
+      default:
+        return haLocale.language;
+    }
+  }
+
+  /** Map Home Assistant's time_format setting to Intl's hour12 option. */
+  function hour12Option(haLocale) {
+    if (haLocale.time_format === "12") return true;
+    if (haLocale.time_format === "24") return false;
+    return undefined;
+  }
+
+  // ------------------------------------------------------- schedule model
 
   function normalizeProfiles(profiles) {
     const result = {};
@@ -244,7 +379,7 @@
       const points = (profiles && Array.isArray(profiles[day]) && profiles[day]) || [];
       result[day] = points.map((point) => ({
         time: String(point?.time ?? ""),
-        temperature: toTemp(point?.temperature),
+        temperature: parseTemperature(point?.temperature),
       }));
     }
     return result;
@@ -254,77 +389,44 @@
     return points.map((point) => ({ time: point.time, temperature: point.temperature }));
   }
 
-  function channelToLinear(channel) {
-    const c = channel / 255;
-    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  }
-
-  function luminance(rgb) {
-    return 0.2126 * channelToLinear(rgb[0]) + 0.7152 * channelToLinear(rgb[1]) + 0.0722 * channelToLinear(rgb[2]);
-  }
-
-  function tempColor(temp) {
-    if (!Number.isFinite(temp)) return { bg: "#9e9e9e", fg: "#111111" };
-    let rgb = TEMP_STOPS[TEMP_STOPS.length - 1][1];
-    if (temp <= TEMP_STOPS[0][0]) {
-      rgb = TEMP_STOPS[0][1];
-    } else {
-      for (let i = 1; i < TEMP_STOPS.length; i++) {
-        const [t1, c1] = TEMP_STOPS[i];
-        if (temp <= t1) {
-          const [t0, c0] = TEMP_STOPS[i - 1];
-          const f = (temp - t0) / (t1 - t0);
-          rgb = c0.map((v, k) => Math.round(v + (c1[k] - v) * f));
-          break;
-        }
-      }
+  function timeProblems(point, index, previousMinutes) {
+    const params = { n: index + 1, time: point.time };
+    const minutes = parseTime(point.time);
+    if (minutes === null) return [{ index, field: "time", code: "time", params }];
+    const problems = [];
+    if (index === 0 && minutes !== 0) problems.push({ index, field: "time", code: "first", params });
+    if (minutes % RASTER_MINUTES !== 0) problems.push({ index, field: "time", code: "raster", params });
+    if (previousMinutes !== null && minutes <= previousMinutes) {
+      problems.push({ index, field: "time", code: "order", params: { ...params, prev: formatTime(previousMinutes) } });
     }
-    const lum = luminance(rgb);
-    // Contrast ratio against near-black vs. white; take the better one.
-    const darkContrast = (lum + 0.05) / (0.0056 + 0.05);
-    const lightContrast = 1.05 / (lum + 0.05);
-    return {
-      bg: `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`,
-      fg: darkContrast >= lightContrast ? "#111111" : "#ffffff",
-    };
+    return problems;
+  }
+
+  function temperatureProblems(point, index) {
+    const temp = point.temperature;
+    const params = { n: index + 1, temp };
+    let code = null;
+    if (!Number.isFinite(temp)) code = "temp_missing";
+    else if (temp < MIN_TEMP || temp > MAX_TEMP) code = "temp_range";
+    else if (!isOnTemperatureGrid(temp)) code = "temp_step";
+    return code ? [{ index, field: "temperature", code, params }] : [];
   }
 
   /**
-   * Validate one day the way the backend does: first point at 00:00, times
-   * strictly ascending on the 15-minute raster, temperatures 5-30 °C in 0.5 steps.
+   * Check one day the way the backend does: first point at 00:00, times
+   * strictly ascending on the 15-minute raster, temperatures 5-30 °C in 0.5
+   * steps. Returns [{index, field, code, params}]; index -1 concerns the day.
    */
-  function validateDay(points, s, fmtTemp) {
-    const errors = [];
-    if (!points || points.length === 0) {
-      errors.push(s.err_empty);
-      return errors;
-    }
-    let previous = null;
+  function findDayProblems(points) {
+    if (!points || points.length === 0) return [{ index: -1, field: null, code: "empty", params: {} }];
+    const problems = [];
+    let previousMinutes = null;
     points.forEach((point, index) => {
-      const n = index + 1;
+      problems.push(...timeProblems(point, index, previousMinutes), ...temperatureProblems(point, index));
       const minutes = parseTime(point.time);
-      if (minutes === null) {
-        errors.push(format(s.err_time, { n }));
-      } else {
-        if (index === 0 && minutes !== 0) errors.push(s.err_first);
-        if (minutes % RASTER_MINUTES !== 0) {
-          errors.push(format(s.err_raster, { n, time: point.time }));
-        }
-        if (previous !== null && minutes <= previous) {
-          errors.push(format(s.err_order, { n, time: point.time, prev: formatTime(previous) }));
-        }
-        previous = minutes;
-      }
-      const temp = point.temperature;
-      if (!Number.isFinite(temp)) {
-        errors.push(format(s.err_temp_missing, { n }));
-      } else if (temp < MIN_TEMP || temp > MAX_TEMP) {
-        errors.push(format(s.err_temp_range, { n, temp: fmtTemp(temp) }));
-      } else if (Math.abs(temp / TEMP_STEP - Math.round(temp / TEMP_STEP)) > 1e-9) {
-        errors.push(format(s.err_temp_step, { n, temp: fmtTemp(temp) }));
-      }
+      if (minutes !== null) previousMinutes = minutes;
     });
-    return errors;
+    return problems;
   }
 
   /** Turn switch points into drawable segments; malformed points are skipped. */
@@ -341,16 +443,76 @@
     return segments;
   }
 
-  function errorMessage(err) {
-    if (!err) return "?";
-    if (typeof err === "string") return err;
-    return err.message || err.code || err.error || JSON.stringify(err);
+  /** End of the period that starts at points[index], or null if not determinable. */
+  function periodEnd(points, index) {
+    const start = parseTime(points[index].time);
+    const end = index + 1 < points.length ? parseTime(points[index + 1].time) : MINUTES_PER_DAY;
+    return start !== null && end !== null && end > start ? end : null;
+  }
+
+  function findLargestGap(points) {
+    let largest = null;
+    points.forEach((point, index) => {
+      const start = parseTime(point.time);
+      if (start === null) return;
+      const next = points.slice(index + 1).map((item) => parseTime(item.time)).find((m) => m !== null && m > start);
+      const end = next ?? MINUTES_PER_DAY;
+      if (!largest || end - start > largest.end - largest.start) largest = { index, start, end };
+    });
+    return largest;
+  }
+
+  /** Where a new switch point goes: halfway into the largest gap, on the raster. */
+  function findInsertSlot(points) {
+    const gap = findLargestGap(points);
+    if (!gap) return null;
+    const firstOnRaster = Math.ceil(gap.start / RASTER_MINUTES) * RASTER_MINUTES;
+    const halfway = firstOnRaster + Math.floor((gap.end - firstOnRaster) / 2 / RASTER_MINUTES) * RASTER_MINUTES;
+    const minutes = halfway > gap.start ? halfway : firstOnRaster + RASTER_MINUTES;
+    if (minutes <= gap.start || minutes >= gap.end) return null;
+    return { index: gap.index + 1, minutes };
+  }
+
+  // ----------------------------------------------------------------- colors
+
+  function channelToLinear(channel) {
+    const c = channel / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  }
+
+  function relativeLuminance(rgb) {
+    return 0.2126 * channelToLinear(rgb[0]) + 0.7152 * channelToLinear(rgb[1]) + 0.0722 * channelToLinear(rgb[2]);
+  }
+
+  function contrastRatio(rgbA, rgbB) {
+    const [high, low] = [relativeLuminance(rgbA), relativeLuminance(rgbB)].sort((a, b) => b - a);
+    return (high + 0.05) / (low + 0.05);
+  }
+
+  function interpolateTemperatureRgb(temp) {
+    if (temp <= TEMP_STOPS[0][0]) return TEMP_STOPS[0][1];
+    for (let i = 1; i < TEMP_STOPS.length; i++) {
+      const [upperTemp, upperRgb] = TEMP_STOPS[i];
+      if (temp <= upperTemp) {
+        const [lowerTemp, lowerRgb] = TEMP_STOPS[i - 1];
+        const fraction = (temp - lowerTemp) / (upperTemp - lowerTemp);
+        return lowerRgb.map((value, k) => Math.round(value + (upperRgb[k] - value) * fraction));
+      }
+    }
+    return TEMP_STOPS[TEMP_STOPS.length - 1][1];
+  }
+
+  /** Background for a temperature plus the text color with the better contrast. */
+  function temperatureColor(temp) {
+    const rgb = Number.isFinite(temp) ? interpolateTemperatureRgb(temp) : UNKNOWN_TEMP_RGB;
+    const text = contrastRatio(rgb, DARK_TEXT.rgb) >= contrastRatio(rgb, LIGHT_TEXT.rgb) ? DARK_TEXT : LIGHT_TEXT;
+    return { bg: `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`, fg: text.css, rgb, fgRgb: text.rgb };
   }
 
   // ------------------------------------------------------------------ styles
 
   const STYLES = `
-    :host { display: block; }
+    :host { display: block; touch-action: manipulation; }
     ha-card {
       display: block;
       background: var(--ha-card-background, var(--card-background-color, #fff));
@@ -361,38 +523,43 @@
       container-type: inline-size;
     }
     .card { padding: 12px 16px 16px; }
-    .header { display: flex; align-items: center; gap: 8px; min-height: 36px; }
-    .title { flex: 1; font-size: 1.25em; font-weight: 500; line-height: 1.3; }
-    button {
-      font: inherit; cursor: pointer; border-radius: 8px; padding: 6px 12px;
-      border: 1px solid var(--divider-color, #ccc);
-      background: transparent; color: var(--primary-text-color);
-      min-height: 36px;
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+      clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
     }
+    .header { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+    .title { flex: 1; min-width: 0; margin: 0; font-size: 1.25em; font-weight: 500; line-height: 1.3; text-wrap: balance; }
+    button {
+      font: inherit; cursor: pointer; border-radius: 8px; padding: 6px 12px; min-height: 36px;
+      border: 1px solid var(--divider-color, #ccc); background: transparent; color: var(--primary-text-color);
+      -webkit-tap-highlight-color: transparent;
+    }
+    button:hover:not(:disabled) { background: var(--secondary-background-color, rgba(127,127,127,0.12)); }
     button:disabled { opacity: 0.45; cursor: default; }
     button.primary {
       background: var(--primary-color, #03a9f4); border-color: var(--primary-color, #03a9f4);
       color: var(--text-primary-color, #fff); font-weight: 500;
     }
+    button.primary:hover:not(:disabled) { background: var(--primary-color, #03a9f4); filter: brightness(1.1); }
     button.danger { color: var(--error-color, #db4437); border-color: var(--error-color, #db4437); }
     button.icon {
       width: 36px; height: 36px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
       border-color: transparent; font-size: 1.15em; line-height: 1; flex: none;
     }
-    button.icon:hover:not(:disabled), button.ghost:hover:not(:disabled) {
-      background: var(--secondary-background-color, rgba(127,127,127,0.12));
-    }
     button.ghost { border-color: transparent; color: var(--primary-color); }
-    button:focus-visible, select:focus-visible, input:focus-visible, .day-row:focus-visible {
+    button:focus-visible, select:focus-visible, input:focus-visible {
       outline: 2px solid var(--primary-color, #03a9f4); outline-offset: 1px;
     }
+    .chip:focus-within { outline: 2px solid var(--primary-color, #03a9f4); outline-offset: 1px; }
+    .chip input:focus-visible { outline: none; }
     select, input[type="text"] {
-      font: inherit; color: var(--primary-text-color);
-      background: var(--secondary-background-color, var(--card-background-color, #fff));
+      font: inherit; color: var(--primary-text-color, #212121);
+      background-color: var(--secondary-background-color, var(--card-background-color, #fff));
       border: 1px solid var(--divider-color, #ccc); border-radius: 8px;
-      min-height: 36px; padding: 4px 8px; box-sizing: border-box;
+      min-height: 36px; padding: 4px 8px; box-sizing: border-box; font-variant-numeric: tabular-nums;
     }
     select:disabled { opacity: 0.6; }
+    select[aria-invalid="true"], input[aria-invalid="true"] { border-color: var(--error-color, #db4437); }
     .pickers { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
     .field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .field > span { font-size: 0.8em; color: var(--secondary-text-color, #727272); }
@@ -403,19 +570,17 @@
       padding: 2px 8px; border-radius: 999px; border: 1px solid var(--divider-color, #ccc);
       color: var(--secondary-text-color, #727272); white-space: nowrap;
     }
-    .badge.active {
-      color: var(--success-color, #43a047); border-color: var(--success-color, #43a047);
-    }
+    .badge.active { color: var(--success-color, #43a047); border-color: var(--success-color, #43a047); }
     .status .spacer { flex: 1; }
     .info { margin-top: 6px; font-size: 0.9em; color: var(--secondary-text-color, #727272); line-height: 1.5; }
-    .info strong { color: var(--primary-text-color); font-weight: 500; }
+    .info strong { color: var(--primary-text-color); font-weight: 500; font-variant-numeric: tabular-nums; }
     .info .sep { margin: 0 6px; }
     .bar-msg {
       margin-top: 8px; padding: 8px 10px; border-radius: 8px; font-size: 0.9em; line-height: 1.4;
       background: var(--secondary-background-color, rgba(127,127,127,0.1));
       display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
     }
-    .bar-msg .text { flex: 1 1 180px; }
+    .bar-msg .text { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
     .bar-msg .actions { display: flex; gap: 8px; flex-wrap: wrap; }
     .bar-msg.warn { border-left: 4px solid var(--warning-color, #ffa600); }
     .bar-msg.error { border-left: 4px solid var(--error-color, #db4437); }
@@ -433,11 +598,12 @@
     }
     .axis .lbl.minor { display: none; }
     @container (min-width: 520px) { .axis .lbl.minor { display: block; } }
-    .day-row {
-      display: flex; align-items: center; gap: 6px; padding: 3px 0; cursor: pointer;
-      border-radius: 6px; -webkit-tap-highlight-color: transparent;
+    button.day-row {
+      display: flex; align-items: center; gap: 6px; width: 100%; min-height: 0; padding: 3px 0;
+      border: 0; border-radius: 6px; background: none; text-align: left; color: inherit;
     }
-    .day-row:hover .bar { filter: brightness(1.04); }
+    button.day-row:hover:not(:disabled) { background: none; }
+    button.day-row:hover .bar { filter: brightness(1.05); }
     .day-label {
       width: 24px; flex: none; font-size: 0.85em; font-weight: 500;
       color: var(--secondary-text-color, #727272);
@@ -445,7 +611,7 @@
     .day-row.today .day-label { color: var(--primary-color, #03a9f4); }
     .day-row.selected .day-label { color: var(--primary-text-color); }
     .bar {
-      position: relative; flex: 1; height: 28px; border-radius: 6px; overflow: hidden;
+      position: relative; display: block; flex: 1; height: 28px; border-radius: 6px; overflow: hidden;
       background: var(--secondary-background-color, rgba(127,127,127,0.15));
     }
     .day-row.selected .bar { box-shadow: 0 0 0 2px var(--primary-color, #03a9f4); }
@@ -456,15 +622,15 @@
       box-shadow: inset 1px 0 0 rgba(0,0,0,0.18);
     }
     .seg:first-child { box-shadow: none; }
-    .seg span { font-size: 11px; font-weight: 500; white-space: nowrap; pointer-events: none; }
+    .seg span { font-size: 11px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; }
     @container (max-width: 25px) { .seg span { display: none; } }
     .bar .hours {
-      position: absolute; left: 0; right: 0; bottom: 0; height: 5px; pointer-events: none;
+      position: absolute; left: 0; right: 0; bottom: 0; height: 5px;
       background-image: linear-gradient(to right, rgba(0,0,0,0.28) 0 1px, transparent 1px);
       background-size: calc(100% / 24) 100%; background-repeat: repeat-x;
     }
     .bar .now {
-      position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; pointer-events: none;
+      position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px;
       background: var(--primary-text-color, #212121);
       box-shadow: 0 0 0 1px var(--card-background-color, #fff);
     }
@@ -477,8 +643,9 @@
       margin: 4px 0 8px 30px; padding: 8px 10px 10px; border-radius: 8px;
       border: 1px solid var(--divider-color, #ccc);
     }
+    .editor button, .editor select, .editor input, .day-row { scroll-margin-bottom: 120px; }
     .editor-head { display: flex; align-items: center; gap: 8px; }
-    .editor-head .name { flex: 1; font-weight: 500; }
+    .editor-head .name { flex: 1; margin: 0; font-size: 1em; font-weight: 500; }
     .points { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
     .point { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
     .swatch { width: 8px; height: 28px; border-radius: 3px; flex: none; }
@@ -490,35 +657,32 @@
     }
     .temp { display: inline-flex; align-items: center; gap: 2px; flex: none; }
     .temp input { width: 60px; text-align: right; padding: 4px 6px; }
-    @container (max-width: 480px) {
-      .point .until { display: none; }
-    }
-    @container (max-width: 420px) {
-      .card { padding: 10px 12px 12px; }
-      .footer { margin: 12px -12px -12px; padding: 10px 12px 12px; }
-      .editor { margin-left: 0; padding: 8px; }
-      .point { gap: 4px; }
-      .temp input { width: 52px; }
-    }
     .temp .unit { font-size: 0.85em; color: var(--secondary-text-color, #727272); margin-left: 2px; }
     .temp button.icon { width: 32px; height: 32px; min-height: 32px; border-color: var(--divider-color, #ccc); }
-    .point .grow { flex: 1; }
+    .point .grow { flex: 1; min-width: 0; }
     .point .until { font-size: 0.8em; color: var(--secondary-text-color, #727272); white-space: nowrap; }
     .point button.delete { color: var(--error-color, #db4437); }
-    .point.ro { gap: 10px; font-variant-numeric: tabular-nums; }
-    .point.ro .t { min-width: 44px; }
-    .point.has-error select, .point.has-error input { border-color: var(--error-color, #db4437); }
+    .point .icon-spacer { width: 36px; flex: none; }
+    .point.read-only { gap: 10px; font-variant-numeric: tabular-nums; }
+    .point.read-only .start { min-width: 44px; }
     .errors { margin: 8px 0 0; padding: 0 0 0 18px; color: var(--error-color, #db4437); font-size: 0.85em; line-height: 1.4; }
     .editor .add { margin-top: 8px; }
     .note { font-size: 0.8em; color: var(--secondary-text-color, #727272); margin-top: 6px; }
-    .copy { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--divider-color, #ccc); }
-    .copy .label { font-size: 0.85em; color: var(--secondary-text-color, #727272); margin-bottom: 6px; }
-    .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-    .chip {
-      display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 999px;
-      border: 1px solid var(--divider-color, #ccc); font-size: 0.85em; cursor: pointer; user-select: none;
-      min-height: 28px; box-sizing: border-box;
+    .copy {
+      min-width: 0; margin: 10px 0 0; padding: 8px 0 0; border: 0;
+      border-top: 1px solid var(--divider-color, #ccc);
     }
+    .copy .label {
+      float: left; width: 100%; padding: 0; margin-bottom: 6px;
+      font-size: 0.85em; color: var(--secondary-text-color, #727272);
+    }
+    .chips { clear: both; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .chip {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+      border: 1px solid var(--divider-color, #ccc); font-size: 0.85em; cursor: pointer; user-select: none;
+      min-height: 32px; box-sizing: border-box;
+    }
+    .chip:hover { background: var(--secondary-background-color, rgba(127,127,127,0.12)); }
     .chip input { margin: 0; accent-color: var(--primary-color, #03a9f4); }
     .copy .actions { display: flex; gap: 8px; margin-top: 8px; }
     .footer {
@@ -532,7 +696,51 @@
     .footer .actions { display: flex; gap: 8px; }
     .footer .errors { margin-bottom: 8px; }
     .loading { padding: 16px 0; color: var(--secondary-text-color, #727272); }
+    @container (max-width: 480px) {
+      .point .until { display: none; }
+    }
+    @container (max-width: 420px) {
+      .card { padding: 10px 12px 12px; }
+      .footer { margin: 12px -12px -12px; padding: 10px 12px 12px; }
+      .editor { margin-left: 0; padding: 8px; }
+      .point { gap: 4px; }
+      .temp input { width: 52px; }
+    }
   `;
+
+  // ------------------------------------------------------- event dispatch
+
+  // Click and change handlers by data-action; `this` is the card.
+  const CLICK_HANDLERS = {
+    "open-day"(el) { this._toggleDay(el.dataset.day); },
+    "close-day"() { this._closeDay(); },
+    "add-point"() { this._addPoint(); },
+    "delete-point"(el) { this._deletePoint(Number(el.dataset.index)); },
+    "temp-dec"(el) { this._stepPointTemperature(Number(el.dataset.index), -1); },
+    "temp-inc"(el) { this._stepPointTemperature(Number(el.dataset.index), 1); },
+    "copy-all"() { this._toggleAllCopyTargets(); },
+    "copy"() { this._copyDay(); },
+    "save"() { this._save(); },
+    "discard"() { this._askDiscard(); },
+    "discard-yes"() { this._discard(); },
+    "discard-no"() { this._cancelDiscard(); },
+    "activate"() { this._askActivate(); },
+    "activate-yes"() { this._activate(); },
+    "activate-no"() { this._cancelActivate(); },
+    "switch-yes"() { this._confirmSwitch(); },
+    "switch-no"() { this._cancelSwitch(); },
+    "reload"() { this._loadRooms(); },
+    "dismiss"() { this._dismissNotice(); },
+  };
+
+  const CHANGE_HANDLERS = {
+    "select-room"(el) { this._requestSelect(el.value, null, "select-room"); },
+    "select-schedule"(el) { this._requestSelect(this._roomId, el.value, "select-schedule"); },
+    "hour"(el) { this._setPointTime(Number(el.dataset.index), "hour", el.value); },
+    "minute"(el) { this._setPointTime(Number(el.dataset.index), "minute", el.value); },
+    "temperature"(el) { this._setPointTemperature(Number(el.dataset.index), el.value); },
+    "copy-target"(el) { this._setCopyTarget(el.dataset.day, el.checked); },
+  };
 
   // -------------------------------------------------------------------- card
 
@@ -542,30 +750,46 @@
       this.attachShadow({ mode: "open" });
       this._config = {};
       this._hass = null;
+      this._isAdmin = false;
+      this._lang = "en";
+      this._haLocale = { language: "en" };
+      this._localeKey = "";
+
       this._rooms = null; // null until the first successful load
       this._loading = false;
       this._loadError = null;
       this._lastFetch = 0;
+
       this._roomId = null;
       this._scheduleId = null;
       this._draft = null; // {roomId, scheduleId, profiles} while editing
       this._editDay = null;
       this._copyTargets = new Set();
-      this._pendingSelect = null; // {roomId, scheduleId} waiting for "discard changes?"
+
+      this._pendingSelect = null; // {roomId, scheduleId, source} waiting for "discard changes?"
       this._confirmActivate = false;
+      this._confirmDiscard = false;
       this._busy = null; // "save" | "activate" | null
       this._notice = null; // {kind, text, area}
       this._noticeTimer = null;
-      this._isAdmin = false;
-      this._lang = "en";
+
+      this._content = null;
+      this._liveRegion = null;
+      this._announcedNotice = null;
+      this._pendingFocus = null;
       this._renderTimer = null;
       this._renderedMinute = -1;
-      this._onVisibility = () => {
+
+      this._onVisibilityChange = () => {
         if (document.visibilityState === "visible") this._refreshIfStale();
       };
-      this.shadowRoot.addEventListener("click", (ev) => this._onClick(ev));
-      this.shadowRoot.addEventListener("change", (ev) => this._onChange(ev));
-      this.shadowRoot.addEventListener("keydown", (ev) => this._onKeyDown(ev));
+      this._onBeforeUnload = (ev) => {
+        if (!this._isDirty()) return;
+        ev.preventDefault();
+        ev.returnValue = ""; // required by some browsers to show the prompt
+      };
+      this.shadowRoot.addEventListener("click", (ev) => this._dispatch(CLICK_HANDLERS, ev));
+      this.shadowRoot.addEventListener("change", (ev) => this._dispatch(CHANGE_HANDLERS, ev));
     }
 
     // ---- Lovelace API
@@ -584,29 +808,18 @@
       }
       const roomChanged = config.room !== this._config.room;
       this._config = { ...config };
-      if (roomChanged && config.room && this._rooms && !this._isDirty()) {
-        if (this._rooms.some((room) => room.room_id === config.room)) this._applySelect(config.room, null);
+      if (roomChanged && config.room && !this._isDirty() && this._findRoom(config.room)) {
+        this._applySelect(config.room, null);
       }
       this._scheduleRender();
     }
 
     set hass(hass) {
-      const first = !this._hass;
+      const isFirst = !this._hass;
       this._hass = hass;
-      const isAdmin = Boolean(hass && hass.user && hass.user.is_admin);
-      const lang = pickLang((hass && hass.locale && hass.locale.language) || (hass && hass.language));
-      const minute = Math.floor(Date.now() / 60000);
-      let needsRender = first || isAdmin !== this._isAdmin || lang !== this._lang;
-      // Keep the "now" marker roughly current, but never re-render while the
-      // user interacts with an input inside the card.
-      if (!needsRender && minute !== this._renderedMinute && !this.shadowRoot.activeElement) needsRender = true;
-      this._isAdmin = isAdmin;
-      this._lang = lang;
-      if (!isAdmin) {
-        this._confirmActivate = false;
-      }
-      if (this._rooms === null && !this._loading && !this._loadError && hass) this._loadRooms(false);
-      if (needsRender) this._scheduleRender();
+      const userOrLocaleChanged = this._applyUserAndLocale(hass);
+      if (this._rooms === null && !this._loading && !this._loadError && hass) this._loadRooms();
+      if (isFirst || userOrLocaleChanged || this._nowMarkerIsStale()) this._scheduleRender();
     }
 
     get hass() {
@@ -622,51 +835,89 @@
     }
 
     connectedCallback() {
-      document.addEventListener("visibilitychange", this._onVisibility);
+      document.addEventListener("visibilitychange", this._onVisibilityChange);
+      window.addEventListener("beforeunload", this._onBeforeUnload);
       if (this._hass && this._rooms !== null) this._refreshIfStale();
       this._scheduleRender();
     }
 
     disconnectedCallback() {
-      document.removeEventListener("visibilitychange", this._onVisibility);
+      document.removeEventListener("visibilitychange", this._onVisibilityChange);
+      window.removeEventListener("beforeunload", this._onBeforeUnload);
     }
 
-    // ---- data
+    // ---- user, language and formatting
 
-    get _s() {
+    get _strings() {
       return STRINGS[this._lang] || STRINGS.en;
     }
 
-    _fmtTemp(temp, minFraction = 0) {
-      if (!Number.isFinite(temp)) return "–";
-      return new Intl.NumberFormat(this._lang === "de" ? "de-DE" : "en-US", {
-        minimumFractionDigits: minFraction,
-        maximumFractionDigits: 1,
-      }).format(temp);
+    /** Take admin flag and locale from hass; returns true if anything changed. */
+    _applyUserAndLocale(hass) {
+      const isAdmin = Boolean(hass && hass.user && hass.user.is_admin);
+      const haLocale = { language: (hass && hass.language) || "en", ...((hass && hass.locale) || {}) };
+      const localeKey = [haLocale.language, haLocale.number_format, haLocale.time_format].join("|");
+      const changed = isAdmin !== this._isAdmin || localeKey !== this._localeKey;
+      this._isAdmin = isAdmin;
+      this._haLocale = haLocale;
+      this._localeKey = localeKey;
+      this._lang = pickLanguage(haLocale.language);
+      if (!isAdmin) this._confirmActivate = false;
+      return changed;
     }
+
+    _nowMarkerIsStale() {
+      // Never re-render under the user's hands just to move the marker.
+      return currentMinuteStamp() !== this._renderedMinute && !this.shadowRoot.activeElement;
+    }
+
+    _formatTemp(temp, minFraction = 0) {
+      if (!Number.isFinite(temp)) return "–";
+      return numberFormat(numberLocale(this._haLocale), minFraction).format(temp);
+    }
+
+    _formatNextChangeTime(value) {
+      if (value === null || value === undefined || value === "") return "";
+      const text = String(value);
+      if (/^\d{1,2}:\d{2}$/.test(text)) return text;
+      const date = new Date(text);
+      if (Number.isNaN(date.getTime())) return text;
+      const isToday = date.toDateString() === new Date().toDateString();
+      return new Intl.DateTimeFormat(this._haLocale.language, {
+        weekday: isToday ? undefined : "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: hour12Option(this._haLocale),
+      }).format(date);
+    }
+
+    _problemText(problem) {
+      const params = { ...problem.params };
+      if (params.temp !== undefined) params.temp = this._formatTemp(params.temp);
+      return fillTemplate(this._strings[`err_${problem.code}`], params);
+    }
+
+    // ---- data loading
 
     _refreshIfStale() {
       if (!this._hass || this._loading || this._busy) return;
       if (Date.now() - this._lastFetch < REFRESH_MIN_INTERVAL_MS) return;
-      this._loadRooms(true);
+      this._loadRooms();
     }
 
-    async _loadRooms(silent) {
+    async _loadRooms() {
       if (!this._hass || this._loading) return;
       this._loading = true;
-      if (!silent) {
-        this._loadError = null;
-        this._scheduleRender();
-      }
+      this._loadError = null;
+      this._scheduleRender();
       try {
         const rooms = await this._hass.callWS({ type: "bosch_shc_schedule/rooms" });
         if (!Array.isArray(rooms)) throw new Error("unexpected response");
         this._rooms = rooms;
-        this._loadError = null;
         this._ensureSelection();
       } catch (err) {
         if (this._rooms === null) this._loadError = errorMessage(err);
-        else this._setNotice("error", format(this._s.load_error, { msg: errorMessage(err) }), "top");
+        else this._setNotice("error", fillTemplate(this._strings.load_error, { msg: errorMessage(err) }), "top");
       } finally {
         this._loading = false;
         this._lastFetch = Date.now();
@@ -674,27 +925,27 @@
       }
     }
 
-    _ensureSelection() {
-      const rooms = this._rooms || [];
-      if (!rooms.some((room) => room.room_id === this._roomId)) {
-        const preferred = rooms.find((room) => room.room_id === this._config.room);
-        this._roomId = (preferred || rooms[0] || {}).room_id ?? null;
-        this._scheduleId = null;
+    _replaceRoom(room) {
+      if (!room || typeof room !== "object" || !room.room_id) {
+        this._loadRooms(); // unexpected response shape: fall back to a full reload
+        return;
       }
-      const room = this._room();
-      const schedules = (room && room.schedules) || [];
-      if (!schedules.some((schedule) => schedule.id === this._scheduleId)) {
-        const active = schedules.find((schedule) => schedule.id === room.active_schedule_id);
-        this._scheduleId = (active || schedules[0] || {}).id ?? null;
-      }
-      if (this._draft && (this._draft.roomId !== this._roomId || this._draft.scheduleId !== this._scheduleId)) {
-        this._draft = null;
-        this._editDay = null;
-      }
+      const rooms = (this._rooms || []).filter((item) => item.room_id !== room.room_id);
+      const index = (this._rooms || []).findIndex((item) => item.room_id === room.room_id);
+      rooms.splice(index >= 0 ? index : rooms.length, 0, room);
+      this._rooms = rooms;
+      this._lastFetch = Date.now();
+      this._ensureSelection();
+    }
+
+    // ---- selection
+
+    _findRoom(roomId) {
+      return (this._rooms || []).find((room) => room.room_id === roomId) || null;
     }
 
     _room() {
-      return (this._rooms || []).find((room) => room.room_id === this._roomId) || null;
+      return this._findRoom(this._roomId);
     }
 
     _schedule() {
@@ -703,91 +954,59 @@
     }
 
     _scheduleName(schedule) {
-      return schedule && schedule.name ? schedule.name : this._s.unnamed;
+      return schedule && schedule.name ? schedule.name : this._strings.unnamed;
     }
 
-    _hasDraft() {
-      return Boolean(
-        this._draft && this._draft.roomId === this._roomId && this._draft.scheduleId === this._scheduleId,
-      );
+    _ensureSelection() {
+      this._selectExistingRoom();
+      this._selectExistingSchedule();
+      this._dropStaleDraft();
     }
 
-    _profiles() {
-      if (this._hasDraft()) return this._draft.profiles;
-      const schedule = this._schedule();
-      return normalizeProfiles(schedule && schedule.profiles);
+    _selectExistingRoom() {
+      if (this._room()) return;
+      const rooms = this._rooms || [];
+      const preferred = this._findRoom(this._config.room) || rooms[0] || null;
+      this._roomId = preferred ? preferred.room_id : null;
+      this._scheduleId = null;
     }
 
-    _isDirty() {
-      if (!this._hasDraft()) return false;
-      const schedule = this._schedule();
-      return JSON.stringify(this._draft.profiles) !== JSON.stringify(normalizeProfiles(schedule && schedule.profiles));
-    }
-
-    _canEdit() {
-      const schedule = this._schedule();
-      return this._isAdmin && Boolean(schedule) && schedule.type !== "SYSTEM";
-    }
-
-    _isActive() {
+    _selectExistingSchedule() {
+      if (this._schedule()) return;
       const room = this._room();
-      return Boolean(room && this._scheduleId && room.active_schedule_id === this._scheduleId);
+      const schedules = (room && room.schedules) || [];
+      const preferred = schedules.find((schedule) => schedule.id === room.active_schedule_id) || schedules[0];
+      this._scheduleId = preferred ? preferred.id : null;
     }
 
-    _draftProfiles() {
-      if (!this._hasDraft()) {
-        const schedule = this._schedule();
-        this._draft = {
-          roomId: this._roomId,
-          scheduleId: this._scheduleId,
-          profiles: normalizeProfiles(schedule && schedule.profiles),
-        };
-      }
-      return this._draft.profiles;
-    }
-
-    _dayErrors(day, profiles = this._profiles()) {
-      return validateDay(profiles[day], this._s, (temp) => this._fmtTemp(temp));
-    }
-
-    _setNotice(kind, text, area) {
-      clearTimeout(this._noticeTimer);
-      this._notice = text ? { kind, text, area } : null;
-      if (kind === "success") {
-        const notice = this._notice;
-        this._noticeTimer = setTimeout(() => {
-          if (this._notice === notice) {
-            this._notice = null;
-            this._scheduleRender();
-          }
-        }, SUCCESS_NOTICE_MS);
+    _dropStaleDraft() {
+      if (this._draft && !this._hasDraft()) {
+        this._draft = null;
+        this._editDay = null;
       }
     }
 
-    _replaceRoom(room) {
-      if (!room || typeof room !== "object" || !room.room_id) {
-        // Unexpected response shape: fall back to a full reload.
-        this._loadRooms(true);
-        return;
-      }
-      const rooms = (this._rooms || []).slice();
-      const index = rooms.findIndex((item) => item.room_id === room.room_id);
-      if (index >= 0) rooms[index] = room;
-      else rooms.push(room);
-      this._rooms = rooms;
-      this._lastFetch = Date.now();
-    }
-
-    // ---- selection
-
-    _requestSelect(roomId, scheduleId) {
+    _requestSelect(roomId, scheduleId, source) {
       if (roomId === this._roomId && (scheduleId === null || scheduleId === this._scheduleId)) return;
       if (this._isDirty()) {
-        this._pendingSelect = { roomId, scheduleId };
-        this._setNotice(null, null);
-      } else {
-        this._applySelect(roomId, scheduleId);
+        this._pendingSelect = { roomId, scheduleId, source };
+        this._clearNotice();
+        this._pendingFocus = ["switch-yes"];
+        return;
       }
+      this._applySelect(roomId, scheduleId);
+    }
+
+    _confirmSwitch() {
+      const pending = this._pendingSelect;
+      if (!pending) return;
+      this._applySelect(pending.roomId, pending.scheduleId);
+      this._pendingFocus = [pending.source];
+    }
+
+    _cancelSwitch() {
+      if (this._pendingSelect) this._pendingFocus = [this._pendingSelect.source];
+      this._pendingSelect = null;
     }
 
     _applySelect(roomId, scheduleId) {
@@ -798,155 +1017,289 @@
       this._copyTargets.clear();
       this._pendingSelect = null;
       this._confirmActivate = false;
-      this._setNotice(null, null);
+      this._confirmDiscard = false;
+      this._clearNotice();
       this._ensureSelection();
     }
 
-    // ---- editing
+    // ---- draft state
 
-    _addPoint(day) {
-      const points = this._draftProfiles()[day];
-      if (points.length === 0) {
-        points.push({ time: "00:00", temperature: DEFAULT_TEMP });
-        return;
-      }
-      // Insert into the largest gap, on the raster, after the point that opens it.
-      let best = null;
-      points.forEach((point, index) => {
-        const start = parseTime(point.time);
-        if (start === null) return;
-        let end = MINUTES_PER_DAY;
-        for (let j = index + 1; j < points.length; j++) {
-          const next = parseTime(points[j].time);
-          if (next !== null && next > start) {
-            end = next;
-            break;
-          }
-        }
-        if (!best || end - start > best.end - best.start) best = { index, start, end };
-      });
-      if (!best) {
-        points.push({ time: "00:00", temperature: DEFAULT_TEMP });
-        return;
-      }
-      const startOnRaster = Math.ceil(best.start / RASTER_MINUTES) * RASTER_MINUTES;
-      let time = startOnRaster + Math.floor((best.end - startOnRaster) / 2 / RASTER_MINUTES) * RASTER_MINUTES;
-      if (time <= best.start) time = startOnRaster + RASTER_MINUTES;
-      if (time <= best.start || time >= best.end || time >= MINUTES_PER_DAY) {
-        this._setNotice("error", this._s.no_room_for_point, "editor");
-        return;
-      }
-      const temperature = Number.isFinite(points[best.index].temperature)
-        ? points[best.index].temperature
-        : DEFAULT_TEMP;
-      points.splice(best.index + 1, 0, { time: formatTime(time), temperature });
+    _hasDraft() {
+      return Boolean(
+        this._draft && this._draft.roomId === this._roomId && this._draft.scheduleId === this._scheduleId,
+      );
     }
 
-    _setPointTime(day, index, part, value) {
-      const point = this._draftProfiles()[day][index];
+    _serverProfiles() {
+      const schedule = this._schedule();
+      return normalizeProfiles(schedule && schedule.profiles);
+    }
+
+    /** Profiles shown: the draft while editing, otherwise the server state. */
+    _viewedProfiles() {
+      return this._hasDraft() ? this._draft.profiles : this._serverProfiles();
+    }
+
+    _isDirty() {
+      return this._hasDraft() && JSON.stringify(this._draft.profiles) !== JSON.stringify(this._serverProfiles());
+    }
+
+    _canEdit() {
+      const schedule = this._schedule();
+      return this._isAdmin && Boolean(schedule) && schedule.type !== SYSTEM_SCHEDULE_TYPE;
+    }
+
+    _isActive() {
+      const room = this._room();
+      return Boolean(room && this._scheduleId && room.active_schedule_id === this._scheduleId);
+    }
+
+    /** Start a draft from the server state if there is none; returns its profiles. */
+    _ensureDraft() {
+      if (!this._hasDraft()) {
+        this._draft = { roomId: this._roomId, scheduleId: this._scheduleId, profiles: this._serverProfiles() };
+      }
+      return this._draft.profiles;
+    }
+
+    /** Switch points of the open day for editing, or null if editing is not allowed. */
+    _editablePoints() {
+      if (!this._canEdit() || !this._editDay) return null;
+      return this._ensureDraft()[this._editDay];
+    }
+
+    _editablePoint(index) {
+      const points = this._editablePoints();
+      return points ? points[index] || null : null;
+    }
+
+    _firstDraftProblem() {
+      for (const day of DAYS) {
+        const problems = findDayProblems(this._draft.profiles[day]);
+        if (problems.length) return { day, problem: problems[0] };
+      }
+      return null;
+    }
+
+    // ---- notices
+
+    _setNotice(kind, text, area) {
+      clearTimeout(this._noticeTimer);
+      this._notice = { kind, text, area };
+      if (kind !== "success") return;
+      const notice = this._notice;
+      this._noticeTimer = setTimeout(() => {
+        if (this._notice !== notice) return;
+        this._notice = null;
+        this._scheduleRender();
+      }, SUCCESS_NOTICE_MS);
+    }
+
+    _clearNotice() {
+      clearTimeout(this._noticeTimer);
+      this._notice = null;
+    }
+
+    _dismissNotice() {
+      const area = this._notice && this._notice.area;
+      this._clearNotice();
+      this._pendingFocus = area === "editor" ? ["add-point", "close-day"] : ["select-schedule", "reload"];
+    }
+
+    // ---- day editor
+
+    _toggleDay(day) {
+      this._editDay = this._editDay === day ? null : day;
+      this._copyTargets.clear();
+      if (this._notice && this._notice.area === "editor") this._clearNotice();
+    }
+
+    _closeDay() {
+      this._pendingFocus = [`day-${this._editDay}`];
+      this._editDay = null;
+    }
+
+    _addPoint() {
+      const points = this._editablePoints();
+      if (!points) return;
+      if (points.length === 0) {
+        points.push({ time: formatTime(0), temperature: DEFAULT_TEMP });
+        return;
+      }
+      const slot = findInsertSlot(points);
+      if (!slot) {
+        this._setNotice("error", this._strings.no_room_for_point, "editor");
+        return;
+      }
+      const inherited = points[slot.index - 1].temperature;
+      const temperature = Number.isFinite(inherited) ? inherited : DEFAULT_TEMP;
+      points.splice(slot.index, 0, { time: formatTime(slot.minutes), temperature });
+      this._pendingFocus = [`hour-${slot.index}`];
+    }
+
+    _deletePoint(index) {
+      const points = this._editablePoints();
+      if (!points || index <= 0) return; // the 00:00 point cannot be deleted
+      points.splice(index, 1);
+      this._pendingFocus = [`del-${index}`, `del-${index - 1}`, "add-point"];
+    }
+
+    _setPointTime(index, part, value) {
+      const point = this._editablePoint(index);
       if (!point || index === 0) return;
-      const current = parseTime(point.time);
-      let hours = current === null ? 0 : Math.floor(current / 60);
-      let minutes = current === null ? 0 : current % 60;
+      const current = parseTime(point.time) ?? 0;
+      let hours = Math.floor(current / MINUTES_PER_HOUR);
+      let minutes = current % MINUTES_PER_HOUR;
       if (part === "hour") hours = Number(value);
       else minutes = Number(value);
-      point.time = formatTime(hours * 60 + minutes);
+      point.time = formatTime(hours * MINUTES_PER_HOUR + minutes);
     }
 
-    _stepTemp(day, index, direction) {
-      const point = this._draftProfiles()[day][index];
-      if (!point) return;
-      const base = Number.isFinite(point.temperature) ? point.temperature : DEFAULT_TEMP;
-      // Off-grid values snap to the next grid value in the chosen direction.
-      const steps = base / TEMP_STEP;
-      const onGrid = Math.abs(steps - Math.round(steps)) < 1e-9;
-      let next;
-      if (onGrid) next = (Math.round(steps) + direction) * TEMP_STEP;
-      else next = (direction > 0 ? Math.ceil(steps) : Math.floor(steps)) * TEMP_STEP;
-      next = Math.min(MAX_TEMP, Math.max(MIN_TEMP, next));
-      point.temperature = Math.round(next * 10) / 10;
+    _setPointTemperature(index, value) {
+      const point = this._editablePoint(index);
+      if (point) point.temperature = parseTemperature(value);
     }
 
-    _copyDay(day) {
-      const s = this._s;
-      const profiles = this._draftProfiles();
-      if (this._dayErrors(day, profiles).length) {
-        this._setNotice("error", s.copy_invalid, "editor");
-        return;
-      }
-      const targets = DAYS.filter((target) => target !== day && this._copyTargets.has(target));
-      if (!targets.length) {
-        this._setNotice("error", s.copy_none, "editor");
-        return;
-      }
-      for (const target of targets) profiles[target] = clonePoints(profiles[day]);
+    _stepPointTemperature(index, direction) {
+      const point = this._editablePoint(index);
+      if (point) point.temperature = stepTemperature(point.temperature, direction);
+    }
+
+    _copyTargetsOtherThanOpenDay() {
+      return DAYS.filter((day) => day !== this._editDay);
+    }
+
+    _allCopyTargetsSelected() {
+      return this._copyTargetsOtherThanOpenDay().every((day) => this._copyTargets.has(day));
+    }
+
+    _setCopyTarget(day, selected) {
+      if (selected) this._copyTargets.add(day);
+      else this._copyTargets.delete(day);
+    }
+
+    _toggleAllCopyTargets() {
+      const selectAll = !this._allCopyTargetsSelected();
       this._copyTargets.clear();
-      const names = targets.map((target) => s.days_short[DAYS.indexOf(target)]).join(", ");
-      this._setNotice("success", format(s.copied, { days: names }), "editor");
+      if (selectAll) this._copyTargetsOtherThanOpenDay().forEach((day) => this._copyTargets.add(day));
     }
+
+    _copyDay() {
+      const strings = this._strings;
+      const source = this._editablePoints();
+      if (!source) return;
+      if (findDayProblems(source).length) {
+        this._setNotice("error", strings.copy_invalid, "editor");
+        return;
+      }
+      const targets = this._copyTargetsOtherThanOpenDay().filter((day) => this._copyTargets.has(day));
+      if (!targets.length) {
+        this._setNotice("error", strings.copy_none, "editor");
+        return;
+      }
+      const profiles = this._ensureDraft();
+      for (const day of targets) profiles[day] = clonePoints(source);
+      this._copyTargets.clear();
+      const names = targets.map((day) => strings.days_short[DAYS.indexOf(day)]).join(", ");
+      this._setNotice("success", fillTemplate(strings.copied, { days: names }), "editor");
+    }
+
+    // ---- save, discard, activate
 
     async _save() {
-      const s = this._s;
       if (!this._isDirty() || this._busy || !this._canEdit()) return;
-      const profiles = this._draft.profiles;
-      if (DAYS.some((day) => this._dayErrors(day, profiles).length)) {
-        this._setNotice("error", s.save_invalid, "bottom");
-        this._scheduleRender();
+      const firstProblem = this._firstDraftProblem();
+      if (firstProblem) {
+        this._revealProblem(firstProblem);
         return;
       }
-      const roomId = this._roomId;
-      const scheduleId = this._scheduleId;
-      this._busy = "save";
-      this._setNotice(null, null);
-      this._scheduleRender();
-      try {
-        const room = await this._hass.callWS({
-          type: "bosch_shc_schedule/update",
-          room_id: roomId,
-          schedule_id: scheduleId,
-          profiles: normalizeProfiles(profiles),
-        });
-        this._replaceRoom(room);
-        if (this._draft && this._draft.roomId === roomId && this._draft.scheduleId === scheduleId) {
-          this._draft = null;
+      const request = {
+        type: "bosch_shc_schedule/update",
+        room_id: this._roomId,
+        schedule_id: this._scheduleId,
+        profiles: normalizeProfiles(this._draft.profiles),
+      };
+      await this._runBusy("save", async () => {
+        try {
+          const room = await this._hass.callWS(request);
+          if (this._roomId === request.room_id && this._scheduleId === request.schedule_id) this._draft = null;
+          this._replaceRoom(room);
+          this._setNotice("success", this._strings.saved, "bottom");
+          this._pendingFocus = [`day-${this._editDay}`, "select-schedule"];
+        } catch (err) {
+          this._setNotice("error", fillTemplate(this._strings.save_error, { msg: errorMessage(err) }), "bottom");
+          this._pendingFocus = ["save"];
         }
-        this._ensureSelection();
-        this._setNotice("success", s.saved, "bottom");
-      } catch (err) {
-        this._setNotice("error", format(s.save_error, { msg: errorMessage(err) }), "bottom");
-      } finally {
-        this._busy = null;
-        this._scheduleRender();
-      }
+      });
+    }
+
+    /** Open the day of the first problem and move focus to the offending field. */
+    _revealProblem({ day, problem }) {
+      this._editDay = day;
+      this._setNotice("error", this._strings.save_invalid, "bottom");
+      const keys = [];
+      if (problem.field === "temperature") keys.push(`temp-${problem.index}`);
+      if (problem.field === "time" && problem.index > 0) keys.push(`hour-${problem.index}`);
+      this._pendingFocus = [...keys, `day-${day}`];
+    }
+
+    _askDiscard() {
+      this._confirmDiscard = true;
+      this._pendingFocus = ["discard-yes"];
+    }
+
+    _cancelDiscard() {
+      this._confirmDiscard = false;
+      this._pendingFocus = ["discard"];
     }
 
     _discard() {
       this._draft = null;
+      this._confirmDiscard = false;
       this._copyTargets.clear();
-      this._setNotice(null, null);
+      this._clearNotice();
+      this._pendingFocus = [`day-${this._editDay}`, "select-schedule"];
+    }
+
+    _askActivate() {
+      if (this._isDirty()) {
+        this._setNotice("error", this._strings.activate_dirty, "top");
+        return;
+      }
+      this._confirmActivate = true;
+      this._pendingFocus = ["activate-yes"];
+    }
+
+    _cancelActivate() {
+      this._confirmActivate = false;
+      this._pendingFocus = ["activate"];
     }
 
     async _activate() {
-      const s = this._s;
-      if (!this._isAdmin || this._busy || this._isDirty()) return;
       const schedule = this._schedule();
-      if (!schedule) return;
-      this._busy = "activate";
-      this._setNotice(null, null);
+      if (!this._isAdmin || this._busy || this._isDirty() || !schedule) return;
+      const request = { type: "bosch_shc_schedule/activate", room_id: this._roomId, schedule_id: schedule.id };
+      const name = this._scheduleName(schedule);
+      await this._runBusy("activate", async () => {
+        try {
+          this._replaceRoom(await this._hass.callWS(request));
+          this._setNotice("success", fillTemplate(this._strings.activated, { schedule: name }), "top");
+          this._pendingFocus = ["select-schedule"];
+        } catch (err) {
+          this._setNotice("error", fillTemplate(this._strings.activate_error, { msg: errorMessage(err) }), "top");
+          this._pendingFocus = ["activate"];
+        } finally {
+          this._confirmActivate = false;
+        }
+      });
+    }
+
+    async _runBusy(kind, task) {
+      this._busy = kind;
+      this._clearNotice();
       this._scheduleRender();
       try {
-        const room = await this._hass.callWS({
-          type: "bosch_shc_schedule/activate",
-          room_id: this._roomId,
-          schedule_id: schedule.id,
-        });
-        this._replaceRoom(room);
-        this._ensureSelection();
-        this._confirmActivate = false;
-        this._setNotice("success", format(s.activated, { schedule: this._scheduleName(schedule) }), "top");
-      } catch (err) {
-        this._confirmActivate = false;
-        this._setNotice("error", format(s.activate_error, { msg: errorMessage(err) }), "top");
+        await task();
       } finally {
         this._busy = null;
         this._scheduleRender();
@@ -955,130 +1308,16 @@
 
     // ---- events
 
-    _onKeyDown(ev) {
-      const row = ev.target.closest && ev.target.closest(".day-row");
-      if (row && ev.target === row && (ev.key === "Enter" || ev.key === " ")) {
-        ev.preventDefault();
-        row.click();
-      }
-    }
-
-    _onClick(ev) {
-      const target = ev.target.closest("[data-action]");
-      if (!target || target.disabled) return;
-      const action = target.dataset.action;
-      const day = target.dataset.day || this._editDay;
-      const index = Number(target.dataset.index);
-      switch (action) {
-        case "open-day":
-          if (this._editDay === target.dataset.day) {
-            this._editDay = null;
-          } else {
-            this._editDay = target.dataset.day;
-            this._copyTargets.clear();
-          }
-          if (this._notice && this._notice.area === "editor") this._setNotice(null, null);
-          break;
-        case "close-day":
-          this._editDay = null;
-          break;
-        case "add-point":
-          if (!this._canEdit()) return;
-          this._addPoint(day);
-          break;
-        case "delete-point":
-          if (!this._canEdit() || index === 0) return;
-          this._draftProfiles()[day].splice(index, 1);
-          break;
-        case "temp-dec":
-        case "temp-inc":
-          if (!this._canEdit()) return;
-          this._stepTemp(day, index, action === "temp-inc" ? 1 : -1);
-          break;
-        case "copy-all": {
-          const others = DAYS.filter((item) => item !== day);
-          const all = others.every((item) => this._copyTargets.has(item));
-          this._copyTargets.clear();
-          if (!all) others.forEach((item) => this._copyTargets.add(item));
-          break;
-        }
-        case "copy":
-          if (!this._canEdit()) return;
-          this._copyDay(day);
-          break;
-        case "save":
-          this._save();
-          return;
-        case "discard":
-          this._discard();
-          break;
-        case "activate":
-          if (this._isDirty()) {
-            this._setNotice("error", this._s.activate_dirty, "top");
-          } else {
-            this._confirmActivate = true;
-          }
-          break;
-        case "activate-yes":
-          this._activate();
-          return;
-        case "activate-no":
-          this._confirmActivate = false;
-          break;
-        case "switch-yes":
-          if (this._pendingSelect) this._applySelect(this._pendingSelect.roomId, this._pendingSelect.scheduleId);
-          break;
-        case "switch-no":
-          this._pendingSelect = null;
-          break;
-        case "reload":
-          if (this._rooms === null) this._loadRooms(false);
-          else this._loadRooms(true);
-          return;
-        case "dismiss":
-          this._setNotice(null, null);
-          break;
-        default:
-          return;
-      }
+    _dispatch(handlers, ev) {
+      const el = ev.target.closest("[data-action]");
+      if (!el || el.disabled) return;
+      const handler = handlers[el.dataset.action];
+      if (!handler) return;
+      handler.call(this, el);
       this._scheduleRender();
     }
 
-    _onChange(ev) {
-      const target = ev.target;
-      const action = target.dataset && target.dataset.action;
-      if (!action) return;
-      const day = this._editDay;
-      const index = Number(target.dataset.index);
-      switch (action) {
-        case "select-room":
-          this._requestSelect(target.value, null);
-          break;
-        case "select-schedule":
-          this._requestSelect(this._roomId, target.value);
-          break;
-        case "hour":
-        case "minute":
-          if (!this._canEdit() || !day) return;
-          this._setPointTime(day, index, action, target.value);
-          break;
-        case "temp": {
-          if (!this._canEdit() || !day) return;
-          const point = this._draftProfiles()[day][index];
-          if (point) point.temperature = toTemp(target.value);
-          break;
-        }
-        case "copy-target":
-          if (target.checked) this._copyTargets.add(target.dataset.day);
-          else this._copyTargets.delete(target.dataset.day);
-          break;
-        default:
-          return;
-      }
-      this._scheduleRender();
-    }
-
-    // ---- rendering
+    // ---- rendering: DOM update and focus
 
     _scheduleRender() {
       if (this._renderTimer) return;
@@ -1091,401 +1330,530 @@
     }
 
     _render() {
-      const root = this.shadowRoot;
-      const active = root.activeElement;
-      const focusKey = active && active.dataset ? active.dataset.focus : null;
-      this._renderedMinute = Math.floor(Date.now() / 60000);
-      root.innerHTML = `<style>${STYLES}</style><ha-card><div class="card">${this._renderBody()}</div></ha-card>`;
-      if (focusKey) {
-        const next = root.querySelector(`[data-focus="${CSS.escape(focusKey)}"]`);
-        if (next) next.focus({ preventScroll: true });
+      this._ensureSkeleton();
+      const requestedFocus = this._pendingFocus || [];
+      this._pendingFocus = null;
+      const active = this.shadowRoot.activeElement;
+      const keptFocus = active && active.dataset ? active.dataset.focus : null;
+      this._renderedMinute = currentMinuteStamp();
+      this._content.innerHTML = this._renderContent();
+      // A requested focus move may scroll; keeping the current focus must not.
+      if (!this._focusFirst(requestedFocus, false) && keptFocus) this._focusFirst([keptFocus], true);
+      this._announceNotice();
+    }
+
+    /** Static shell rendered once; only `.card` is replaced, the live region persists. */
+    _ensureSkeleton() {
+      if (this._content) return;
+      this.shadowRoot.innerHTML = `<style>${STYLES}</style><ha-card><div class="card"></div></ha-card><div
+        class="sr-only" aria-live="polite" aria-atomic="true"></div>`;
+      this._content = this.shadowRoot.querySelector(".card");
+      this._liveRegion = this.shadowRoot.querySelector("[aria-live]");
+    }
+
+    /** Focus the first enabled element matching one of the data-focus keys. */
+    _focusFirst(keys, preventScroll) {
+      for (const key of keys) {
+        const el = this._content.querySelector(`[data-focus="${CSS.escape(key)}"]`);
+        if (el && !el.disabled) {
+          el.focus({ preventScroll });
+          return true;
+        }
       }
+      return false;
+    }
+
+    _announceNotice() {
+      if (this._notice === this._announcedNotice) return;
+      this._announcedNotice = this._notice;
+      this._liveRegion.textContent = this._notice ? this._notice.text : "";
+    }
+
+    // ---- rendering: markup
+
+    _renderContent() {
+      const header = this._renderHeader();
+      const loadState = this._renderLoadState();
+      if (loadState !== null) return header + loadState;
+      const schedule = this._schedule();
+      const body = schedule
+        ? this._renderScheduleView(schedule)
+        : renderMessage("info", escapeHtml(this._strings.no_schedules)) + this._renderNotice("top");
+      return header + this._renderPickers() + this._renderSwitchConfirm() + this._renderInfo() + body;
+    }
+
+    _renderHeader() {
+      const strings = this._strings;
+      const title = this._config.title !== undefined ? this._config.title : strings.title;
+      return `
+        <div class="header">
+          <h2 class="title">${escapeHtml(title)}</h2>
+          ${renderButton({
+            action: "reload",
+            labelHtml: decorativeIcon("⟳"),
+            className: "icon",
+            ariaLabel: strings.refresh,
+            disabled: this._loading || Boolean(this._busy),
+          })}
+        </div>`;
+    }
+
+    /** Loading, error and empty states; null once rooms are there to show. */
+    _renderLoadState() {
+      const strings = this._strings;
+      if (!this._hass || (this._rooms === null && !this._loadError)) {
+        return `<div class="loading">${escapeHtml(strings.loading)}</div>`;
+      }
+      if (this._rooms === null) {
+        const retry = renderButton({ action: "reload", focusKey: "retry", labelHtml: escapeHtml(strings.retry) });
+        return renderMessage("error", escapeHtml(fillTemplate(strings.load_error, { msg: this._loadError })), retry);
+      }
+      if (this._rooms.length === 0) return renderMessage("info", escapeHtml(strings.no_rooms));
+      return null;
+    }
+
+    _renderPickers() {
+      const strings = this._strings;
+      const room = this._room();
+      const disabled = this._busy ? " disabled" : "";
+      const roomOptions = this._rooms
+        .map((item) => this._renderOption(item.room_id, item.name || item.room_id, item.room_id === this._roomId))
+        .join("");
+      const scheduleOptions = ((room && room.schedules) || [])
+        .map((item) => this._renderOption(item.id, this._scheduleLabel(room, item), item.id === this._scheduleId))
+        .join("");
+      return `
+        <div class="pickers">
+          <label class="field"><span>${escapeHtml(strings.room)}</span>
+            <select name="room" data-action="select-room" data-focus="select-room"${disabled}>${roomOptions}</select>
+          </label>
+          <label class="field"><span>${escapeHtml(strings.schedule)}</span>
+            <select name="schedule" data-action="select-schedule" data-focus="select-schedule"${
+              disabled || (scheduleOptions ? "" : " disabled")
+            }>${scheduleOptions}</select>
+          </label>
+        </div>`;
+    }
+
+    _renderOption(value, label, selected) {
+      return `<option value="${escapeHtml(value)}"${selected ? " selected" : ""}>${escapeHtml(label)}</option>`;
+    }
+
+    _scheduleLabel(room, schedule) {
+      const strings = this._strings;
+      let label = this._scheduleName(schedule);
+      if (room.active_schedule_id === schedule.id) label += ` — ${strings.active}`;
+      if (schedule.type === SYSTEM_SCHEDULE_TYPE && !/system/i.test(label)) label += ` (${strings.badge_system})`;
+      return label;
+    }
+
+    _renderSwitchConfirm() {
+      if (!this._pendingSelect) return "";
+      const strings = this._strings;
+      const text = fillTemplate(strings.switch_confirm, { schedule: this._scheduleName(this._schedule()) });
+      const actions =
+        renderButton({ action: "switch-yes", className: "danger", labelHtml: escapeHtml(strings.switch_yes) }) +
+        renderButton({ action: "switch-no", labelHtml: escapeHtml(strings.cancel) });
+      return renderMessage("warn", escapeHtml(text), actions);
+    }
+
+    _renderInfo() {
+      const room = this._room();
+      if (!room) return "";
+      const strings = this._strings;
+      const active = (room.schedules || []).find((item) => item.id === room.active_schedule_id);
+      const activeName = active ? this._scheduleName(active) : strings.no_active_schedule;
+      let html = `${escapeHtml(strings.active_schedule)}: <strong>${escapeHtml(activeName)}</strong>`;
+      const nextChange = this._nextChangeText(room.next_change);
+      if (nextChange) {
+        html += `<span class="sep" aria-hidden="true">·</span>${escapeHtml(strings.next_change)}: <strong>${escapeHtml(
+          nextChange,
+        )}</strong>`;
+      }
+      return `<div class="info">${html}</div>`;
+    }
+
+    _nextChangeText(nextChange) {
+      if (!nextChange) return "";
+      const temp = parseTemperature(nextChange.temperature);
+      const parts = [this._formatNextChangeTime(nextChange.time)];
+      if (Number.isFinite(temp)) parts.push(`${this._formatTemp(temp, 1)}${DEGREE}`);
+      return parts.filter(Boolean).join(" → ");
+    }
+
+    _renderScheduleView(schedule) {
+      const strings = this._strings;
+      return [
+        this._renderStatus(schedule),
+        this._renderActivateConfirm(schedule),
+        this._renderReadOnlyNote(schedule),
+        this._renderNotice("top"),
+        this._renderWeek(),
+        `<div class="hint">${escapeHtml(this._canEdit() ? strings.hint_edit : strings.hint_view)}</div>`,
+        this._renderFooter(),
+        this._isDirty() ? "" : this._renderNotice("bottom"),
+      ].join("");
+    }
+
+    _renderStatus(schedule) {
+      const strings = this._strings;
+      const isActive = this._isActive();
+      const badges = [
+        isActive
+          ? `<span class="badge active">${decorativeIcon("●")}${escapeHtml(strings.badge_active)}</span>`
+          : `<span class="badge">${escapeHtml(strings.badge_inactive)}</span>`,
+      ];
+      if (schedule.type === SYSTEM_SCHEDULE_TYPE) badges.push(`<span class="badge">${escapeHtml(strings.badge_system)}</span>`);
+      if (!this._canEdit()) badges.push(`<span class="badge">${escapeHtml(strings.badge_read_only)}</span>`);
+      const showActivate = this._isAdmin && !isActive && !this._confirmActivate;
+      const activate = showActivate
+        ? renderButton({
+            action: "activate",
+            className: "primary",
+            labelHtml: escapeHtml(strings.activate),
+            disabled: Boolean(this._busy),
+          })
+        : "";
+      return `<div class="status">${badges.join("")}<span class="spacer"></span>${activate}</div>`;
+    }
+
+    _renderActivateConfirm(schedule) {
+      if (!this._isAdmin || this._isActive() || !this._confirmActivate) return "";
+      const strings = this._strings;
+      const room = this._room();
+      const busy = Boolean(this._busy);
+      const text = fillTemplate(strings.activate_confirm, {
+        schedule: this._scheduleName(schedule),
+        room: room.name || room.room_id,
+      });
+      const yesLabel = this._busy === "activate" ? strings.activating : strings.activate_yes;
+      const actions =
+        renderButton({ action: "activate-yes", className: "primary", labelHtml: escapeHtml(yesLabel), disabled: busy }) +
+        renderButton({ action: "activate-no", labelHtml: escapeHtml(strings.cancel), disabled: busy });
+      return renderMessage("warn", escapeHtml(text), actions);
+    }
+
+    _renderReadOnlyNote(schedule) {
+      const strings = this._strings;
+      if (!this._isAdmin) return `<div class="note">${escapeHtml(strings.read_only_user)}</div>`;
+      if (schedule.type === SYSTEM_SCHEDULE_TYPE) return `<div class="note">${escapeHtml(strings.read_only_system)}</div>`;
+      return "";
     }
 
     _renderNotice(area) {
       const notice = this._notice;
       if (!notice || notice.area !== area) return "";
-      return `
-        <div class="bar-msg ${escapeHtml(notice.kind)}" role="${notice.kind === "error" ? "alert" : "status"}">
-          <span class="text">${escapeHtml(notice.text)}</span>
-          <button class="icon" data-action="dismiss" data-focus="dismiss" aria-label="${escapeHtml(this._s.close)}">×</button>
-        </div>`;
+      const dismiss = renderButton({
+        action: "dismiss",
+        className: "icon",
+        labelHtml: decorativeIcon("×"),
+        ariaLabel: this._strings.close,
+      });
+      return renderMessage(escapeHtml(notice.kind), escapeHtml(notice.text), dismiss);
     }
 
-    _renderBody() {
-      const s = this._s;
-      const title = this._config.title !== undefined ? this._config.title : s.title;
-      const header = `
-        <div class="header">
-          <div class="title">${escapeHtml(title)}</div>
-          <button class="icon" data-action="reload" data-focus="reload" title="${escapeHtml(s.refresh)}"
-            aria-label="${escapeHtml(s.refresh)}" ${this._loading || this._busy ? "disabled" : ""}>⟳</button>
-        </div>`;
-
-      if (!this._hass || (this._rooms === null && !this._loadError)) {
-        return `${header}<div class="loading">${escapeHtml(s.loading)}</div>`;
-      }
-      if (this._rooms === null) {
-        return `${header}
-          <div class="bar-msg error" role="alert">
-            <span class="text">${escapeHtml(format(s.load_error, { msg: this._loadError }))}</span>
-            <span class="actions"><button data-action="reload" data-focus="retry">${escapeHtml(s.retry)}</button></span>
-          </div>`;
-      }
-      if (this._rooms.length === 0) {
-        return `${header}<div class="bar-msg info"><span class="text">${escapeHtml(s.no_rooms)}</span></div>`;
-      }
-
-      const room = this._room();
-      const schedule = this._schedule();
-      const busy = Boolean(this._busy);
-      const roomOptions = this._rooms
-        .map(
-          (item) =>
-            `<option value="${escapeHtml(item.room_id)}" ${item.room_id === this._roomId ? "selected" : ""}>${escapeHtml(item.name || item.room_id)}</option>`,
-        )
-        .join("");
-      const scheduleOptions = ((room && room.schedules) || [])
-        .map((item) => {
-          let label = this._scheduleName(item);
-          if (room.active_schedule_id === item.id) label += ` — ${s.active}`;
-          if (item.type === "SYSTEM" && !/system/i.test(label)) label += ` (${s.badge_system})`;
-          return `<option value="${escapeHtml(item.id)}" ${item.id === this._scheduleId ? "selected" : ""}>${escapeHtml(label)}</option>`;
-        })
-        .join("");
-
-      let html = `${header}
-        <div class="pickers">
-          <label class="field"><span>${escapeHtml(s.room)}</span>
-            <select data-action="select-room" data-focus="select-room" ${busy ? "disabled" : ""}>${roomOptions}</select>
-          </label>
-          <label class="field"><span>${escapeHtml(s.schedule)}</span>
-            <select data-action="select-schedule" data-focus="select-schedule" ${busy || !scheduleOptions ? "disabled" : ""}>${scheduleOptions}</select>
-          </label>
-        </div>`;
-
-      if (this._pendingSelect) {
-        html += `
-          <div class="bar-msg warn" role="alert">
-            <span class="text">${escapeHtml(format(s.switch_confirm, { schedule: this._scheduleName(schedule) }))}</span>
-            <span class="actions">
-              <button class="danger" data-action="switch-yes" data-focus="switch-yes">${escapeHtml(s.switch_yes)}</button>
-              <button data-action="switch-no" data-focus="switch-no">${escapeHtml(s.cancel)}</button>
-            </span>
-          </div>`;
-      }
-
-      html += this._renderInfo(room);
-
-      if (!schedule) {
-        html += `<div class="bar-msg info"><span class="text">${escapeHtml(s.no_schedules)}</span></div>`;
-        html += this._renderNotice("top");
-        return html;
-      }
-
-      html += this._renderStatus(room, schedule);
-      html += this._renderNotice("top");
-      html += this._renderWeek();
-      html += `<div class="hint">${escapeHtml(this._canEdit() ? s.hint_edit : s.hint_view)}</div>`;
-      html += this._renderFooter();
-      if (!this._isDirty()) html += this._renderNotice("bottom");
-      return html;
-    }
-
-    _renderInfo(room) {
-      const s = this._s;
-      if (!room) return "";
-      const active = (room.schedules || []).find((item) => item.id === room.active_schedule_id);
-      let text = `${escapeHtml(s.active_schedule)}: <strong>${escapeHtml(
-        active ? this._scheduleName(active) : s.no_active_schedule,
-      )}</strong>`;
-      const next = room.next_change;
-      if (next && (next.time || Number.isFinite(toTemp(next.temperature)))) {
-        const when = this._formatNextTime(next.time);
-        const temp = toTemp(next.temperature);
-        const tempText = Number.isFinite(temp) ? `${this._fmtTemp(temp, 1)} °C` : "";
-        text += `<span class="sep">·</span>${escapeHtml(s.next_change)}: <strong>${escapeHtml(
-          [when, tempText].filter(Boolean).join(" → "),
-        )}</strong>`;
-      }
-      return `<div class="info">${text}</div>`;
-    }
-
-    _formatNextTime(value) {
-      if (value === null || value === undefined || value === "") return "";
-      const text = String(value);
-      if (/^\d{1,2}:\d{2}$/.test(text)) return text;
-      const date = new Date(text);
-      if (Number.isNaN(date.getTime())) return text;
-      const locale = this._lang === "de" ? "de-DE" : "en-US";
-      const time = date.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
-      const now = new Date();
-      if (date.toDateString() === now.toDateString()) return time;
-      return `${date.toLocaleDateString(locale, { weekday: "short" })} ${time}`;
-    }
-
-    _renderStatus(room, schedule) {
-      const s = this._s;
-      const isActive = this._isActive();
-      const badges = [
-        `<span class="badge ${isActive ? "active" : ""}">${isActive ? "● " : ""}${escapeHtml(
-          isActive ? s.badge_active : s.badge_inactive,
-        )}</span>`,
-      ];
-      if (schedule.type === "SYSTEM") badges.push(`<span class="badge">${escapeHtml(s.badge_system)}</span>`);
-      if (!this._canEdit()) badges.push(`<span class="badge">${escapeHtml(s.badge_read_only)}</span>`);
-
-      let activate = "";
-      if (this._isAdmin && !isActive && !this._confirmActivate) {
-        activate = `<button class="primary" data-action="activate" data-focus="activate" ${
-          this._busy ? "disabled" : ""
-        }>${escapeHtml(s.activate)}</button>`;
-      }
-      let html = `<div class="status">${badges.join("")}<span class="spacer"></span>${activate}</div>`;
-
-      if (this._isAdmin && !isActive && this._confirmActivate) {
-        const busy = this._busy === "activate";
-        html += `
-          <div class="bar-msg warn">
-            <span class="text">${escapeHtml(
-              format(s.activate_confirm, { schedule: this._scheduleName(schedule), room: room.name || room.room_id }),
-            )}</span>
-            <span class="actions">
-              <button class="primary" data-action="activate-yes" data-focus="activate-yes" ${this._busy ? "disabled" : ""}>${escapeHtml(
-                busy ? s.activating : s.activate_yes,
-              )}</button>
-              <button data-action="activate-no" data-focus="activate-no" ${this._busy ? "disabled" : ""}>${escapeHtml(s.cancel)}</button>
-            </span>
-          </div>`;
-      }
-      if (!this._isAdmin) {
-        html += `<div class="note">${escapeHtml(s.read_only_user)}</div>`;
-      } else if (schedule.type === "SYSTEM") {
-        html += `<div class="note">${escapeHtml(s.read_only_system)}</div>`;
-      }
-      return html;
-    }
+    // ---- rendering: week view
 
     _renderWeek() {
-      const s = this._s;
-      const profiles = this._profiles();
-      const hasDraft = this._hasDraft();
-      const now = new Date();
-      const todayIndex = (now.getDay() + 6) % 7;
-      const nowMinutes = now.getHours() * 60 + now.getMinutes();
-
-      let axis = "";
-      for (let hour = 0; hour <= 24; hour += 3) {
-        const cls = ["lbl"];
-        if (hour % 6 !== 0) cls.push("minor");
-        if (hour === 0) cls.push("first");
-        if (hour === 24) cls.push("last");
-        axis += `<span class="${cls.join(" ")}" style="left:${(hour / 24) * 100}%">${hour}</span>`;
-      }
-
-      let rows = "";
-      DAYS.forEach((day, dayIndex) => {
-        const points = profiles[day];
-        const invalid = hasDraft && this._dayErrors(day, profiles).length > 0;
-        const selected = this._editDay === day;
-        const cls = ["day-row"];
-        if (selected) cls.push("selected");
-        if (invalid) cls.push("invalid");
-        if (dayIndex === todayIndex) cls.push("today");
-
-        let bar = "";
-        const segments = toSegments(points);
-        if (!segments.length) {
-          bar = `<div class="empty">${escapeHtml(s.no_data)}</div>`;
-        }
-        for (const segment of segments) {
-          const color = tempColor(segment.temperature);
-          const left = (segment.start / MINUTES_PER_DAY) * 100;
-          const width = ((segment.end - segment.start) / MINUTES_PER_DAY) * 100;
-          const temp = this._fmtTemp(segment.temperature);
-          const tip = `${formatTime(segment.start)}–${formatTime(segment.end)} · ${temp} °C`;
-          bar += `<div class="seg" style="left:${left}%;width:${width}%;background:${color.bg};color:${color.fg}" title="${escapeHtml(
-            tip,
-          )}"><span>${escapeHtml(temp)}</span></div>`;
-        }
-        bar += `<div class="hours"></div>`;
-        if (dayIndex === todayIndex) {
-          bar += `<div class="now" style="left:${(nowMinutes / MINUTES_PER_DAY) * 100}%"></div>`;
-        }
-        rows += `
-          <div class="${cls.join(" ")}" role="button" tabindex="0" data-action="open-day" data-day="${day}"
-            data-focus="day-${day}" aria-expanded="${selected}" aria-label="${escapeHtml(s.days_long[dayIndex])}">
-            <div class="day-label">${escapeHtml(s.days_short[dayIndex])}</div>
-            <div class="bar">${bar}</div>
-          </div>`;
-        if (selected) rows += this._renderEditor(day, dayIndex, profiles);
+      const profiles = this._viewedProfiles();
+      const now = nowInWeek();
+      const rows = DAYS.map((day, dayIndex) => {
+        const nowMinutes = dayIndex === now.dayIndex ? now.minutes : null;
+        const editor = this._editDay === day ? this._renderEditor(day, dayIndex, profiles[day] || []) : "";
+        return this._renderDayRow(day, dayIndex, profiles[day] || [], nowMinutes) + editor;
       });
-
-      return `<div class="week"><div class="axis">${axis}<div class="ticks"></div></div>${rows}</div>`;
+      return `<div class="week">${renderAxis()}${rows.join("")}</div>`;
     }
 
-    _renderEditor(day, dayIndex, profiles) {
-      const s = this._s;
-      const points = profiles[day] || [];
-      const editable = this._canEdit();
-      const busy = Boolean(this._busy);
-      const errors = editable && this._hasDraft() ? this._dayErrors(day, profiles) : [];
+    _renderDayRow(day, dayIndex, points, nowMinutes) {
+      const selected = this._editDay === day;
+      const invalid = this._hasDraft() && findDayProblems(points).length > 0;
+      const classes = ["day-row", selected && "selected", invalid && "invalid", nowMinutes !== null && "today"];
+      return `
+        <button type="button" class="${classes.filter(Boolean).join(" ")}" data-action="open-day" data-day="${day}"
+          data-focus="day-${day}" aria-expanded="${selected}" aria-controls="editor-${day}">
+          <span class="day-label" aria-hidden="true">${escapeHtml(this._strings.days_short[dayIndex])}</span>
+          <span class="sr-only">${escapeHtml(this._daySummary(dayIndex, points, invalid))}</span>
+          <span class="bar" aria-hidden="true">${this._renderBar(points, nowMinutes)}</span>
+        </button>`;
+    }
 
-      const pointRows = points
-        .map((point, index) => {
-          const minutes = parseTime(point.time);
-          const color = tempColor(point.temperature);
-          const nextMinutes = index + 1 < points.length ? parseTime(points[index + 1].time) : MINUTES_PER_DAY;
-          const until =
-            minutes !== null && nextMinutes !== null && nextMinutes > minutes
-              ? format(s.until, { time: nextMinutes === MINUTES_PER_DAY ? "24:00" : formatTime(nextMinutes) })
-              : "";
-          const swatch = `<span class="swatch" style="background:${color.bg}"></span>`;
-          if (!editable) {
-            return `
-              <div class="point ro">${swatch}
-                <span class="t">${escapeHtml(point.time)}</span>
-                <span>${escapeHtml(this._fmtTemp(point.temperature, 1))} °C</span>
-                <span class="until">${escapeHtml(until)}</span>
-              </div>`;
-          }
-          const n = index + 1;
-          const pointErrors = validateDay([point], s, (t) => this._fmtTemp(t)).some((msg) => msg !== s.err_first);
-          let timeHtml;
-          if (index === 0) {
-            timeHtml = `<span class="fixed" title="${escapeHtml(s.first_fixed)}">${escapeHtml(point.time)} 🔒</span>`;
-          } else {
-            const hours = minutes === null ? null : Math.floor(minutes / 60);
-            const mins = minutes === null ? null : minutes % 60;
-            let hourOptions = minutes === null ? `<option value="" selected>--</option>` : "";
-            for (let h = 0; h < 24; h++) {
-              hourOptions += `<option value="${h}" ${h === hours ? "selected" : ""}>${String(h).padStart(2, "0")}</option>`;
-            }
-            const minuteValues = [0, 15, 30, 45];
-            if (mins !== null && !minuteValues.includes(mins)) minuteValues.push(mins);
-            minuteValues.sort((a, b) => a - b);
-            let minuteOptions = minutes === null ? `<option value="" selected>--</option>` : "";
-            for (const m of minuteValues) {
-              minuteOptions += `<option value="${m}" ${m === mins ? "selected" : ""}>${String(m).padStart(2, "0")}</option>`;
-            }
-            timeHtml = `
-              <select data-action="hour" data-index="${index}" data-focus="hour-${index}" aria-label="${escapeHtml(
-                `${s.hour} ${n}`,
-              )}" ${busy ? "disabled" : ""}>${hourOptions}</select>:<select data-action="minute" data-index="${index}"
-                data-focus="minute-${index}" aria-label="${escapeHtml(`${s.minute} ${n}`)}" ${busy ? "disabled" : ""}>${minuteOptions}</select>`;
-          }
-          // Text input (not type=number) so the decimal separator follows the
-          // card language instead of the browser locale; parsing accepts both.
-          const tempValue = Number.isFinite(point.temperature) ? this._fmtTemp(point.temperature, 1) : "";
-          return `
-            <div class="point ${pointErrors || (index > 0 && minutes !== null && points[index - 1] && parseTime(points[index - 1].time) !== null && minutes <= parseTime(points[index - 1].time)) ? "has-error" : ""}">
-              ${swatch}
-              <span class="time">${timeHtml}</span>
-              <span class="temp">
-                <button class="icon" data-action="temp-dec" data-index="${index}" data-focus="dec-${index}"
-                  aria-label="${escapeHtml(s.decrease)}" ${busy ? "disabled" : ""}>−</button>
-                <input type="text" inputmode="decimal" autocomplete="off" enterkeyhint="done"
-                  value="${escapeHtml(tempValue)}" data-action="temp" data-index="${index}" data-focus="temp-${index}"
-                  aria-label="${escapeHtml(`${s.temperature} ${n}`)}" ${busy ? "disabled" : ""}>
-                <button class="icon" data-action="temp-inc" data-index="${index}" data-focus="inc-${index}"
-                  aria-label="${escapeHtml(s.increase)}" ${busy ? "disabled" : ""}>+</button>
-                <span class="unit">°C</span>
-              </span>
-              <span class="grow"><span class="until">${escapeHtml(until)}</span></span>
-              ${
-                index === 0
-                  ? `<span class="icon-spacer" style="width:36px;flex:none"></span>`
-                  : `<button class="icon delete" data-action="delete-point" data-index="${index}" data-focus="del-${index}"
-                      aria-label="${escapeHtml(format(s.delete_point, { n }))}" title="${escapeHtml(
-                        format(s.delete_point, { n }),
-                      )}" ${busy ? "disabled" : ""}>🗑</button>`
-              }
-            </div>`;
-        })
-        .join("");
+    /** Text equivalent of a day bar for screen readers. */
+    _daySummary(dayIndex, points, invalid) {
+      const strings = this._strings;
+      const periods = points.map((point) => `${point.time} ${this._formatTemp(point.temperature)}${DEGREE}`);
+      const parts = [strings.days_long[dayIndex], periods.join(", ") || strings.no_data];
+      if (invalid) parts.push(strings.day_has_errors);
+      return parts.join(": ");
+    }
 
-      let html = `
-        <div class="editor">
-          <div class="editor-head">
-            <span class="name">${escapeHtml(s.days_long[dayIndex])}</span>
-            <button class="icon" data-action="close-day" data-focus="close-day" aria-label="${escapeHtml(s.close)}">×</button>
-          </div>
-          <div class="points">${pointRows || `<div class="note">${escapeHtml(s.no_data)}</div>`}</div>`;
-
-      if (errors.length) {
-        html += `<ul class="errors" role="alert">${errors.map((msg) => `<li>${escapeHtml(msg)}</li>`).join("")}</ul>`;
-      }
-
-      if (editable) {
-        html += `
-          <button class="ghost add" data-action="add-point" data-focus="add-point" ${busy ? "disabled" : ""}>+ ${escapeHtml(
-            s.add_point,
-          )}</button>
-          <div class="copy">
-            <div class="label">${escapeHtml(s.copy_to)}</div>
-            <div class="chips">
-              ${DAYS.filter((item) => item !== day)
-                .map((item) => {
-                  const idx = DAYS.indexOf(item);
-                  return `<label class="chip"><input type="checkbox" data-action="copy-target" data-day="${item}"
-                    data-focus="copy-${item}" ${this._copyTargets.has(item) ? "checked" : ""} ${busy ? "disabled" : ""}>${escapeHtml(
-                      s.days_short[idx],
-                    )}</label>`;
-                })
-                .join("")}
-            </div>
-            <div class="actions">
-              <button data-action="copy-all" data-focus="copy-all" ${busy ? "disabled" : ""}>${escapeHtml(
-                DAYS.every((item) => item === day || this._copyTargets.has(item)) ? s.copy_none_btn : s.copy_all,
-              )}</button>
-              <button data-action="copy" data-focus="copy" ${busy ? "disabled" : ""}>${escapeHtml(s.copy_btn)}</button>
-            </div>
-          </div>`;
-      }
-      html += this._renderNotice("editor");
-      html += `</div>`;
+    _renderBar(points, nowMinutes) {
+      const segments = toSegments(points);
+      let html = segments.length ? "" : `<span class="empty">${escapeHtml(this._strings.no_data)}</span>`;
+      for (const segment of segments) html += this._renderSegment(segment);
+      html += `<span class="hours"></span>`;
+      if (nowMinutes !== null) html += `<span class="now" style="left:${(nowMinutes / MINUTES_PER_DAY) * 100}%"></span>`;
       return html;
     }
 
-    _renderFooter() {
-      const s = this._s;
-      if (!this._isDirty()) return "";
-      const profiles = this._draft.profiles;
-      const errors = [];
-      DAYS.forEach((day, index) => {
-        for (const msg of this._dayErrors(day, profiles)) errors.push(`${s.days_short[index]}: ${msg}`);
+    _renderSegment(segment) {
+      const color = temperatureColor(segment.temperature);
+      const left = (segment.start / MINUTES_PER_DAY) * 100;
+      const width = ((segment.end - segment.start) / MINUTES_PER_DAY) * 100;
+      const temp = this._formatTemp(segment.temperature);
+      const tooltip = `${formatTime(segment.start)}–${formatTime(segment.end)} · ${temp}${DEGREE}`;
+      return `<span class="seg" style="left:${left}%;width:${width}%;background:${color.bg};color:${color.fg}"
+        title="${escapeHtml(tooltip)}"><span>${escapeHtml(temp)}</span></span>`;
+    }
+
+    // ---- rendering: day editor
+
+    _renderEditor(day, dayIndex, points) {
+      const strings = this._strings;
+      const dayName = strings.days_long[dayIndex];
+      const close = renderButton({
+        action: "close-day",
+        className: "icon",
+        labelHtml: decorativeIcon("×"),
+        ariaLabel: fillTemplate(strings.close_day, { day: dayName }),
       });
-      const saving = this._busy === "save";
+      const body = this._canEdit() ? this._renderEditableDay(points) : this._renderReadOnlyDay(points);
       return `
-        <div class="footer">
-          ${errors.length ? `<ul class="errors">${errors.map((msg) => `<li>${escapeHtml(msg)}</li>`).join("")}</ul>` : ""}
-          <div class="row">
-            <span class="unsaved">● ${escapeHtml(s.unsaved)}</span>
-            <span class="actions">
-              <button data-action="discard" data-focus="discard" ${this._busy ? "disabled" : ""}>${escapeHtml(s.discard)}</button>
-              <button class="primary" data-action="save" data-focus="save" ${
-                this._busy || errors.length ? "disabled" : ""
-              }>${escapeHtml(saving ? s.saving : s.save)}</button>
-            </span>
-          </div>
-          ${this._renderNotice("bottom")}
+        <div class="editor" id="editor-${day}" role="region" aria-labelledby="editor-title-${day}">
+          <div class="editor-head"><h3 class="name" id="editor-title-${day}">${escapeHtml(dayName)}</h3>${close}</div>
+          ${body}
+          ${this._renderNotice("editor")}
         </div>`;
+    }
+
+    _renderReadOnlyDay(points) {
+      if (!points.length) return `<div class="note">${escapeHtml(this._strings.no_data)}</div>`;
+      const rows = points.map((point, index) => {
+        const color = temperatureColor(point.temperature);
+        return `
+          <div class="point read-only">
+            <span class="swatch" style="background:${color.bg}"></span>
+            <span class="start">${escapeHtml(point.time)}</span>
+            <span>${escapeHtml(`${this._formatTemp(point.temperature, 1)}${DEGREE}`)}</span>
+            <span class="until">${escapeHtml(this._untilText(points, index))}</span>
+          </div>`;
+      });
+      return `<div class="points">${rows.join("")}</div>`;
+    }
+
+    _renderEditableDay(points) {
+      const problems = this._hasDraft() ? findDayProblems(points) : [];
+      const rows = points.map((point, index) => this._renderEditablePoint(points, index, problems));
+      const list = rows.length ? rows.join("") : `<div class="note">${escapeHtml(this._strings.no_data)}</div>`;
+      const add = renderButton({
+        action: "add-point",
+        className: "ghost add",
+        labelHtml: `${decorativeIcon("+")} ${escapeHtml(this._strings.add_point)}`,
+        disabled: Boolean(this._busy),
+      });
+      const messages = problems.map((problem) => this._problemText(problem));
+      return `<div class="points">${list}</div>${renderErrorList(messages)}${add}${this._renderCopySection()}`;
+    }
+
+    _untilText(points, index) {
+      const end = periodEnd(points, index);
+      if (end === null) return "";
+      return fillTemplate(this._strings.until, { time: end === MINUTES_PER_DAY ? "24:00" : formatTime(end) });
+    }
+
+    _renderEditablePoint(points, index, problems) {
+      const point = points[index];
+      const own = problems.filter((problem) => problem.index === index);
+      const timeInvalid = own.some((problem) => problem.field === "time");
+      const temperatureInvalid = own.some((problem) => problem.field === "temperature");
+      const color = temperatureColor(point.temperature);
+      return `
+        <div class="point">
+          <span class="swatch" style="background:${color.bg}"></span>
+          <span class="time">${index === 0 ? this._renderFixedTime(point) : this._renderTimeSelects(point, index, timeInvalid)}</span>
+          ${this._renderTemperatureControl(point, index, temperatureInvalid)}
+          <span class="grow"><span class="until">${escapeHtml(this._untilText(points, index))}</span></span>
+          ${index === 0 ? `<span class="icon-spacer"></span>` : this._renderDeleteButton(index)}
+        </div>`;
+    }
+
+    _renderFixedTime(point) {
+      return `<span class="fixed" title="${escapeHtml(this._strings.first_fixed)}">${escapeHtml(point.time)} ${decorativeIcon(
+        "🔒",
+      )}<span class="sr-only">${escapeHtml(this._strings.first_fixed)}</span></span>`;
+    }
+
+    _renderTimeSelects(point, index, invalid) {
+      const strings = this._strings;
+      const n = index + 1;
+      const minutes = parseTime(point.time);
+      const hour = minutes === null ? null : Math.floor(minutes / MINUTES_PER_HOUR);
+      const minute = minutes === null ? null : minutes % MINUTES_PER_HOUR;
+      const hours = Array.from({ length: HOURS_PER_DAY }, (_, h) => h);
+      const minuteChoices =
+        minute === null || MINUTE_CHOICES.includes(minute)
+          ? MINUTE_CHOICES
+          : [...MINUTE_CHOICES, minute].sort((a, b) => a - b); // show off-raster data as it is
+      const hourSelect = this._renderNumberSelect({
+        part: "hour",
+        index,
+        values: hours,
+        selected: hour,
+        label: fillTemplate(strings.hour_n, { n }),
+        invalid,
+      });
+      const minuteSelect = this._renderNumberSelect({
+        part: "minute",
+        index,
+        values: minuteChoices,
+        selected: minute,
+        label: fillTemplate(strings.minute_n, { n }),
+        invalid,
+      });
+      return `${hourSelect}<span aria-hidden="true">:</span>${minuteSelect}`;
+    }
+
+    _renderNumberSelect({ part, index, values, selected, label, invalid }) {
+      const placeholder = selected === null ? `<option value="" selected disabled>--</option>` : "";
+      const options = values
+        .map((value) => this._renderOption(value, String(value).padStart(2, "0"), value === selected))
+        .join("");
+      return `<select name="${part}-${index}" data-action="${part}" data-index="${index}" data-focus="${part}-${index}"
+        aria-label="${escapeHtml(label)}" aria-invalid="${invalid}"${this._busy ? " disabled" : ""}>${placeholder}${options}</select>`;
+    }
+
+    _renderTemperatureControl(point, index, invalid) {
+      const strings = this._strings;
+      const n = index + 1;
+      const disabled = Boolean(this._busy);
+      // Text input (not type=number) so the decimal separator follows the
+      // card's number format instead of the browser locale; parsing accepts both.
+      const value = Number.isFinite(point.temperature) ? this._formatTemp(point.temperature, 1) : "";
+      const stepButton = (action, symbol, labelKey) =>
+        renderButton({
+          action,
+          focusKey: `${action === "temp-dec" ? "dec" : "inc"}-${index}`,
+          className: "icon",
+          labelHtml: decorativeIcon(symbol),
+          ariaLabel: fillTemplate(strings[labelKey], { n }),
+          disabled,
+          data: { index },
+        });
+      return `
+        <span class="temp">
+          ${stepButton("temp-dec", "−", "decrease_n")}
+          <input type="text" name="temperature-${index}" inputmode="decimal" autocomplete="off" spellcheck="false"
+            enterkeyhint="done" value="${escapeHtml(value)}" data-action="temperature" data-index="${index}"
+            data-focus="temp-${index}" aria-label="${escapeHtml(fillTemplate(strings.temperature_n, { n }))}"
+            aria-invalid="${invalid}"${disabled ? " disabled" : ""}>
+          ${stepButton("temp-inc", "+", "increase_n")}
+          <span class="unit" aria-hidden="true">°C</span>
+        </span>`;
+    }
+
+    _renderDeleteButton(index) {
+      return renderButton({
+        action: "delete-point",
+        focusKey: `del-${index}`,
+        className: "icon delete",
+        labelHtml: decorativeIcon("🗑"),
+        ariaLabel: fillTemplate(this._strings.delete_n, { n: index + 1 }),
+        disabled: Boolean(this._busy),
+        data: { index },
+      });
+    }
+
+    _renderCopySection() {
+      const strings = this._strings;
+      const disabled = this._busy ? " disabled" : "";
+      const chips = this._copyTargetsOtherThanOpenDay()
+        .map((target) => {
+          const checked = this._copyTargets.has(target) ? " checked" : "";
+          const label = strings.days_short[DAYS.indexOf(target)];
+          return `<label class="chip"><input type="checkbox" name="copy-${target}" data-action="copy-target"
+            data-day="${target}" data-focus="copy-${target}"${checked}${disabled}>${escapeHtml(label)}</label>`;
+        })
+        .join("");
+      const toggleLabel = this._allCopyTargetsSelected() ? strings.copy_none_btn : strings.copy_all;
+      const actions =
+        renderButton({ action: "copy-all", labelHtml: escapeHtml(toggleLabel), disabled: Boolean(this._busy) }) +
+        renderButton({ action: "copy", labelHtml: escapeHtml(strings.copy_btn), disabled: Boolean(this._busy) });
+      return `
+        <fieldset class="copy">
+          <legend class="label">${escapeHtml(strings.copy_to)}</legend>
+          <div class="chips">${chips}</div>
+          <div class="actions">${actions}</div>
+        </fieldset>`;
+    }
+
+    // ---- rendering: footer
+
+    _renderFooter() {
+      if (!this._isDirty()) return "";
+      const strings = this._strings;
+      const messages = [];
+      DAYS.forEach((day, index) => {
+        for (const problem of findDayProblems(this._draft.profiles[day])) {
+          messages.push(`${strings.days_short[index]}: ${this._problemText(problem)}`);
+        }
+      });
+      const controls = this._confirmDiscard ? this._renderDiscardConfirm() : this._renderSaveRow();
+      return `<div class="footer">${renderErrorList(messages)}${controls}${this._renderNotice("bottom")}</div>`;
+    }
+
+    _renderSaveRow() {
+      const strings = this._strings;
+      const busy = Boolean(this._busy);
+      const saveLabel = this._busy === "save" ? strings.saving : strings.save;
+      return `
+        <div class="row">
+          <span class="unsaved">${decorativeIcon("●")} ${escapeHtml(strings.unsaved)}</span>
+          <span class="actions">
+            ${renderButton({ action: "discard", labelHtml: escapeHtml(strings.discard), disabled: busy })}
+            ${renderButton({ action: "save", className: "primary", labelHtml: escapeHtml(saveLabel), disabled: busy })}
+          </span>
+        </div>`;
+    }
+
+    _renderDiscardConfirm() {
+      const strings = this._strings;
+      const actions =
+        renderButton({ action: "discard-yes", className: "danger", labelHtml: escapeHtml(strings.discard_yes) }) +
+        renderButton({ action: "discard-no", labelHtml: escapeHtml(strings.cancel) });
+      return renderMessage("warn", escapeHtml(strings.discard_confirm), actions);
     }
   }
 
+  // Pure helpers, exposed for the unit tests in dev/.
+  BoschScheduleCard.helpers = Object.freeze({
+    parseTime,
+    formatTime,
+    parseTemperature,
+    isOnTemperatureGrid,
+    stepTemperature,
+    normalizeProfiles,
+    findDayProblems,
+    toSegments,
+    periodEnd,
+    findInsertSlot,
+    temperatureColor,
+    contrastRatio,
+    numberLocale,
+  });
+
   if (!customElements.get(CARD_TYPE)) {
     customElements.define(CARD_TYPE, BoschScheduleCard);
-    const docLang = pickLang(
+    const documentLanguage = pickLanguage(
       (document.documentElement && document.documentElement.lang) || (navigator && navigator.language),
     );
     window.customCards = window.customCards || [];
     if (!window.customCards.some((card) => card.type === CARD_TYPE)) {
       window.customCards.push({
         type: CARD_TYPE,
-        name: STRINGS[docLang].card_name,
-        description: STRINGS[docLang].card_description,
+        name: STRINGS[documentLanguage].card_name,
+        description: STRINGS[documentLanguage].card_description,
         preview: false,
-        documentationURL: "https://github.com/Mike-F362/hass-bosch-shc-schedule",
+        documentationURL: DOCUMENTATION_URL,
       });
     }
     console.info(`%c BOSCH-SCHEDULE-CARD %c ${CARD_VERSION} `, "background:#ea0016;color:#fff", "");
