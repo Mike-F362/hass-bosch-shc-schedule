@@ -129,7 +129,6 @@ def bosch_shc_entry(hass: HomeAssistant) -> MockConfigEntry:
             "host": HOST,
             "ssl_certificate": "/config/bosch_shc/cert.pem",
             "ssl_key": "/config/bosch_shc/key.pem",
-            "token": "made-up",
         },
     )
     entry.add_to_hass(hass)
