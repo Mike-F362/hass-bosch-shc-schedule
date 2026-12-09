@@ -264,11 +264,15 @@ class BoschShcScheduleClient:
     async def _request(self, method: str, path: str, payload: Any = None) -> Any:
         """Send a request; return the decoded JSON body or None if empty."""
         headers = {"api-version": API_VERSION, "Accept": "application/json"}
+        # Without a body aiohttp would send "Content-Type: application/
+        # octet-stream", which the controller rejects with HTTP 415 (activate).
+        skip_auto_headers = ("Content-Type",) if payload is None else ()
         try:
             async with self._session.request(
                 method,
                 f"{self.base_url}{path}",
                 headers=headers,
+                skip_auto_headers=skip_auto_headers,
                 json=payload,
                 ssl=self._ssl,
                 timeout=self._timeout,

@@ -10,6 +10,7 @@ import ssl
 import subprocess  # nosec B404 - only runs openssl for a test cert
 
 import aiohttp
+from aiohttp import web
 import pytest
 
 from custom_components.bosch_shc_schedule import api
@@ -445,3 +446,54 @@ def test_load_bosch_ca_chain_without_boschshcpy(monkeypatch):
 
     monkeypatch.setattr(api.importlib.resources, "files", missing)
     assert api.load_bosch_ca_chain() is None
+
+
+# --- headers on the wire ----------------------------------------------------
+# The fake session cannot see headers aiohttp adds by itself, so these tests
+# talk to a real aiohttp server over TLS.
+
+
+async def _headers_sent(cert_files, call) -> dict[str, str]:
+    """Run ``call(client)`` against a local server; return the PUT's headers."""
+    received: dict[str, str] = {}
+
+    async def handler(request: web.Request) -> web.Response:
+        await request.read()
+        if request.method != "PUT":
+            return web.json_response(load_fixture("schedules_hz_1.json"))
+        received.update(request.headers)
+        return web.Response(status=202)
+
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    server_ssl = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ssl.load_cert_chain(*map(str, cert_files))
+    site = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=server_ssl)
+    await site.start()
+    port = runner.addresses[0][1]
+    try:
+        async with aiohttp.ClientSession() as session:
+            client = BoschShcScheduleClient(session, "127.0.0.1", False, port=port)
+            await call(client)
+    finally:
+        await runner.cleanup()
+    return received
+
+
+def test_activate_sends_no_content_type(cert_files):
+    """The controller answers HTTP 415 to activate with any Content-Type."""
+    headers = _run(
+        _headers_sent(cert_files, lambda c: c.activate_schedule("hz_7", WORK))
+    )
+    assert "Content-Type" not in headers
+
+
+def test_update_schedule_sends_json_content_type(cert_files):
+    headers = _run(
+        _headers_sent(
+            cert_files, lambda c: c.update_schedule("hz_1", _schedule(), None)
+        )
+    )
+    assert headers["Content-Type"] == "application/json"
