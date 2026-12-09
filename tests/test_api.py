@@ -40,7 +40,7 @@ NOT_FOUND = '{"@type":"JsonRestExceptionResponseEntity","errorCode":"ENTITY_NOT_
 
 
 def _client(session: FakeSession, host: str = "192.0.2.10") -> BoschShcScheduleClient:
-    return BoschShcScheduleClient(session, host, False)  # type: ignore[arg-type]
+    return BoschShcScheduleClient(session, host, ssl_context=False)  # type: ignore[arg-type]
 
 
 def _run(coro):
@@ -273,6 +273,16 @@ def test_uppercase_schedule_id_accepted():
     assert session.calls[0].url.endswith(f"{WORK.upper()}/activate")
 
 
+def test_client_requires_ssl_context_as_keyword():
+    with pytest.raises(TypeError):
+        BoschShcScheduleClient(FakeSession(), "192.0.2.10", False)  # type: ignore[misc]
+
+
+def test_ssl_context_ca_chain_is_keyword_only():
+    with pytest.raises(TypeError):
+        build_ssl_context("cert.pem", "key.pem", "")  # type: ignore[misc]
+
+
 def test_invalid_id_error_is_value_error():
     assert issubclass(BoschShcInvalidIdError, ValueError)
 
@@ -408,7 +418,7 @@ def cert_files(tmp_path: Path) -> tuple[Path, Path]:
 
 def test_ssl_context_with_ca_chain(cert_files):
     cert, key = cert_files
-    context = build_ssl_context(str(cert), str(key), cert.read_text())
+    context = build_ssl_context(str(cert), str(key), ca_chain=cert.read_text())
     assert context.verify_mode == ssl.CERT_REQUIRED
     assert context.check_hostname is False
     assert len(context.get_ca_certs()) == 1
@@ -424,7 +434,9 @@ def test_ssl_context_without_ca_chain(cert_files, monkeypatch):
 
 def test_ssl_context_missing_cert_file(tmp_path):
     with pytest.raises(OSError):
-        build_ssl_context(str(tmp_path / "missing.pem"), str(tmp_path / "k.pem"), "")
+        build_ssl_context(
+            str(tmp_path / "missing.pem"), str(tmp_path / "k.pem"), ca_chain=""
+        )
 
 
 def test_load_bosch_ca_chain_reads_boschshcpy_file(tmp_path, monkeypatch):
@@ -475,7 +487,9 @@ async def _headers_sent(cert_files, call) -> dict[str, str]:
     port = runner.addresses[0][1]
     try:
         async with aiohttp.ClientSession() as session:
-            client = BoschShcScheduleClient(session, "127.0.0.1", False, port=port)
+            client = BoschShcScheduleClient(
+                session, "127.0.0.1", ssl_context=False, port=port
+            )
             await call(client)
     finally:
         await runner.cleanup()

@@ -107,5 +107,5 @@ async def async_create_client(
     except OSError as err:  # ssl.SSLError is an OSError, too
         raise CertificateError(str(err)) from err
     return BoschShcScheduleClient(
-        async_get_clientsession(hass), settings.host, ssl_context
+        async_get_clientsession(hass), settings.host, ssl_context=ssl_context
     )

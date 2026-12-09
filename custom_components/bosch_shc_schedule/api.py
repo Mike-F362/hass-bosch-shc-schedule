@@ -116,7 +116,7 @@ def load_bosch_ca_chain() -> str | None:
 
 
 def build_ssl_context(
-    cert_file: str, key_file: str, ca_chain: str | None = None
+    cert_file: str, key_file: str, *, ca_chain: str | None = None
 ) -> ssl.SSLContext:
     """Build the TLS context with the client certificate.
 
@@ -156,11 +156,16 @@ class BoschShcScheduleClient:
         self,
         session: aiohttp.ClientSession,
         host: str,
-        ssl_context: ssl.SSLContext | bool,
         *,
+        ssl_context: ssl.SSLContext | bool,
         port: int = DEFAULT_PORT,
         timeout: float = REQUEST_TIMEOUT_SECONDS,
     ) -> None:
+        """Create the client.
+
+        ``ssl_context`` is keyword-only so that switching TLS verification off
+        (``ssl_context=False``) is always spelled out at the call site.
+        """
         self._session = session
         self._host = validate_host(host)
         self._port = port

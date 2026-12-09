@@ -16,7 +16,7 @@ BASE = "https://192.0.2.10:8444/smarthome"
 
 
 def _client(session: FakeSession) -> BoschShcScheduleClient:
-    return BoschShcScheduleClient(session, "192.0.2.10", False)  # type: ignore[arg-type]
+    return BoschShcScheduleClient(session, "192.0.2.10", ssl_context=False)  # type: ignore[arg-type]
 
 
 def test_get_controller_id_returns_mac_address():
