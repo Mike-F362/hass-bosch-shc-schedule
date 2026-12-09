@@ -20,6 +20,7 @@ from custom_components.bosch_shc_schedule.api import (
     BoschShcInvalidResponseError,
     BoschShcResponseError,
     BoschShcScheduleClient,
+    BoschShcScheduleRoomMismatchError,
     build_ssl_context,
     validate_host,
 )
@@ -50,7 +51,9 @@ def _run(coro):
 def _schedule(schedule_id: str = WORK) -> Schedule:
     data = load_fixture("schedules_hz_1.json")
     return next(
-        Schedule.from_api(s) for s in data["scheduleData"] if s["id"] == schedule_id
+        Schedule.from_api(s, room_id="hz_1")
+        for s in data["scheduleData"]
+        if s["id"] == schedule_id
     )
 
 
@@ -185,8 +188,40 @@ def test_update_schedule_rejects_odd_schedule_id():
     raw["id"] = "../../devices"
     session = FakeSession()
     with pytest.raises(BoschShcInvalidIdError):
-        _run(_client(session).update_schedule("hz_1", Schedule.from_api(raw)))
+        _run(
+            _client(session).update_schedule(
+                "hz_1", Schedule.from_api(raw, room_id="hz_1")
+            )
+        )
     assert session.calls == []
+
+
+def test_update_schedule_writes_schedule_read_from_the_room():
+    session = FakeSession()
+    session.queue(body=load_fixture("schedules_hz_1.json"))
+    session.queue(body=load_fixture("schedules_hz_1.json"))
+    client = _client(session)
+    room = _run(client.get_room_schedules("hz_1"))
+    _run(client.update_schedule("hz_1", room.get(WORK), _new_week()))
+    assert [c.method for c in session.calls] == ["GET", "PUT"]
+
+
+@pytest.mark.parametrize(
+    ("read_from", "written_to"),
+    [("hz_1", "hz_2"), (None, "hz_1")],
+    ids=["other-room", "unknown-room"],
+)
+def test_update_schedule_refuses_schedule_of_another_room(read_from, written_to):
+    session = FakeSession()
+    raw = load_fixture("schedules_hz_1.json")["scheduleData"][2]
+    schedule = Schedule.from_api(raw, room_id=read_from)
+    with pytest.raises(BoschShcScheduleRoomMismatchError, match=written_to):
+        _run(_client(session).update_schedule(written_to, schedule, _new_week()))
+    assert session.calls == []
+
+
+def test_room_mismatch_is_an_invalid_id_error():
+    assert issubclass(BoschShcScheduleRoomMismatchError, BoschShcInvalidIdError)
 
 
 def test_activate_schedule():

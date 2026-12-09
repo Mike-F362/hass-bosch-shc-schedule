@@ -249,10 +249,12 @@ class Schedule:
     profiles: Profiles
     raw: Mapping[str, Any] = field(repr=False, compare=False)
     """The object as read from the controller, kept for write-back."""
+    room_id: str | None = field(default=None, compare=False)
+    """The room the schedule was read from; the client writes it only there."""
 
     @classmethod
-    def from_api(cls, data: Any) -> Schedule:
-        """Parse one ``scheduleData`` object."""
+    def from_api(cls, data: Any, room_id: str | None = None) -> Schedule:
+        """Parse one ``scheduleData`` object, read from ``room_id`` if given."""
         if not isinstance(data, Mapping):
             raise ScheduleDataError(f"Schedule is not an object: {data!r}")
         schedule_id = data.get("id")
@@ -269,6 +271,7 @@ class Schedule:
             schedule_type=schedule_type if isinstance(schedule_type, str) else None,
             profiles=_parse_api_profiles(schedule_id, data.get("profiles")),
             raw=copy.deepcopy(dict(data)),
+            room_id=room_id,
         )
 
     @property
@@ -300,6 +303,7 @@ class Schedule:
             schedule_type=self.schedule_type,
             profiles={day: tuple(profiles[day]) for day in DAYS},
             raw=self.raw,
+            room_id=self.room_id,
         )
 
     def to_api_payload(self, profiles: Profiles | None = None) -> dict[str, Any]:
@@ -444,7 +448,9 @@ class RoomSchedules:
             room_id=room_id,
             active_schedule_id=active if isinstance(active, str) and active else None,
             has_free_slots=bool(data.get("hasFreeScheduleSlots", False)),
-            schedules=tuple(Schedule.from_api(item) for item in raw_schedules),
+            schedules=tuple(
+                Schedule.from_api(item, room_id=room_id) for item in raw_schedules
+            ),
         )
 
     def get(self, schedule_id: str) -> Schedule | None:

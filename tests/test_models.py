@@ -149,6 +149,17 @@ def test_parse_room_schedules():
     assert room.get(UNNAMED).display_name is None
 
 
+def test_schedules_remember_their_room():
+    room = _room()
+    assert {s.room_id for s in room.schedules} == {"hz_1"}
+    assert room.get(WORK).with_profiles(_week((0, 19.5))).room_id == "hz_1"
+
+
+def test_room_does_not_affect_schedule_equality():
+    raw = load_fixture("schedules_hz_1.json")["scheduleData"][2]
+    assert Schedule.from_api(raw, room_id="hz_1") == Schedule.from_api(raw)
+
+
 def test_parse_empty_room():
     room = RoomSchedules.from_api("hz_3", load_fixture("schedules_hz_3.json"))
     assert room.schedules == ()

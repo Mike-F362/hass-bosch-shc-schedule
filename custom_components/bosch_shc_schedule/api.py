@@ -65,6 +65,10 @@ class BoschShcInvalidIdError(BoschShcError, ValueError):
     """A room or schedule id has an unexpected format."""
 
 
+class BoschShcScheduleRoomMismatchError(BoschShcInvalidIdError):
+    """A schedule is to be written to a room it was not read from."""
+
+
 def _error_code(body: str) -> str | None:
     """Return ``errorCode`` of a ``JsonRestExceptionResponseEntity``, if any."""
     try:
@@ -147,6 +151,19 @@ def build_ssl_context(
 
 def _climate_device_id(room_id: str) -> str:
     return f"roomClimateControl_{validate_room_id(room_id)}"
+
+
+def _require_room(schedule: Schedule, room_id: str) -> None:
+    """Refuse to write a schedule into a room it was not read from.
+
+    The PUT body carries the schedule id, but the controller is addressed by
+    room; what it does with a foreign id is untested and must not be tried.
+    """
+    if schedule.room_id != room_id:
+        origin = schedule.room_id or "an unknown room"
+        raise BoschShcScheduleRoomMismatchError(
+            f"Schedule {schedule.id} was read from {origin}, not from {room_id}"
+        )
 
 
 class BoschShcScheduleClient:
@@ -239,12 +256,15 @@ class BoschShcScheduleClient:
 
         The body is the schedule as read, with only ``profiles`` replaced.
         Nothing is sent if the ids are malformed (BoschShcInvalidIdError),
+        the schedule was not read from this room - get it from
+        ``get_room_schedules(room_id)`` (BoschShcScheduleRoomMismatchError) -,
         the schedule is a SYSTEM schedule (ScheduleReadOnlyError) or the
         profiles break a controller rule (ScheduleValidationError).
         """
         validate_schedule_id(schedule.id)
-        payload = schedule.to_api_payload(profiles)
         path = f"/climate/schedule/{_climate_device_id(room_id)}"
+        _require_room(schedule, room_id)
+        payload = schedule.to_api_payload(profiles)
         data = await self._request("PUT", path, payload)
         if isinstance(data, Mapping) and "scheduleData" in data:
             return self._parse(RoomSchedules.from_api, room_id, data)
