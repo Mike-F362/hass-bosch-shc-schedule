@@ -12,6 +12,7 @@ and payloads the integration sends are checked, not a mock of the client.
 from __future__ import annotations
 
 from collections.abc import Generator
+import copy
 import json
 from pathlib import Path
 from typing import Any
@@ -26,7 +27,9 @@ from pytest_homeassistant_custom_component.common import (
 )
 from pytest_homeassistant_custom_component.test_util.aiohttp import (
     AiohttpClientMocker,
+    AiohttpClientMockResponse,
 )
+from yarl import URL
 
 from custom_components.bosch_shc_schedule.const import (
     BOSCH_SHC_DOMAIN,
@@ -63,6 +66,10 @@ def climate_url(room_id: str, base: str = BASE) -> str:
     return f"{base}/devices/roomClimateControl_{room_id}/services/RoomClimateControl"
 
 
+def update_url(room_id: str) -> str:
+    return f"{BASE}/climate/schedule/roomClimateControl_{room_id}"
+
+
 def activate_url(room_id: str, schedule_id: str) -> str:
     return (
         f"{BASE}/climate/schedule/roomClimateControl_{room_id}/{schedule_id}/activate"
@@ -92,6 +99,62 @@ def mock_controller(aioclient_mock: AiohttpClientMocker, base: str = BASE) -> No
     )
 
 
+class FakeRoom:
+    """A room whose schedules change when written, like the controller's.
+
+    ``PUT`` replaces the schedule with the body's id and answers with the
+    whole room; ``activate`` sets the active schedule. ``puts`` holds the
+    bodies sent; with ``put_status`` >= 400 a ``PUT`` fails and changes nothing.
+    """
+
+    def __init__(
+        self, aioclient_mock: AiohttpClientMocker, room_id: str = "hz_1"
+    ) -> None:
+        self.room_id = room_id
+        self.state: dict[str, Any] = load_fixture("schedules_hz_1.json")
+        self.puts: list[dict[str, Any]] = []
+        self.put_status = 200
+        aioclient_mock.get(schedules_url(room_id), side_effect=self._get)
+        aioclient_mock.put(update_url(room_id), side_effect=self._put)
+        for schedule in self.state["scheduleData"]:
+            aioclient_mock.put(
+                activate_url(room_id, schedule["id"]), side_effect=self._activate
+            )
+
+    def schedule(self, schedule_id: str) -> dict[str, Any]:
+        """The schedule as the fake controller holds it now."""
+        return next(s for s in self.state["scheduleData"] if s["id"] == schedule_id)
+
+    async def _get(self, method: str, url: URL, data: Any) -> AiohttpClientMockResponse:
+        return AiohttpClientMockResponse(method, url, json=self.state)
+
+    async def _put(self, method: str, url: URL, data: Any) -> AiohttpClientMockResponse:
+        self.puts.append(copy.deepcopy(data))
+        if self.put_status >= 400:
+            return AiohttpClientMockResponse(method, url, status=self.put_status)
+        self.state["scheduleData"] = [
+            copy.deepcopy(data) if s["id"] == data["id"] else s
+            for s in self.state["scheduleData"]
+        ]
+        return AiohttpClientMockResponse(method, url, json=self.state)
+
+    async def _activate(
+        self, method: str, url: URL, data: Any
+    ) -> AiohttpClientMockResponse:
+        self.state["activeScheduleId"] = url.parts[-2]
+        return AiohttpClientMockResponse(method, url, status=202)
+
+
+def fake_controller(aioclient_mock: AiohttpClientMocker) -> dict[str, FakeRoom]:
+    """Replace the static controller by one whose rooms hz_1/hz_2 can be written."""
+    aioclient_mock.clear_requests()
+    rooms = {room_id: FakeRoom(aioclient_mock, room_id) for room_id in ("hz_1", "hz_2")}
+    aioclient_mock.get(f"{BASE}/rooms", json=load_fixture("rooms.json"))
+    aioclient_mock.get(climate_url("hz_1"), json=load_fixture("climate_hz_1.json"))
+    aioclient_mock.get(climate_url("hz_2"), status=404, json=NOT_FOUND_BODY)
+    return rooms
+
+
 def requests_to(aioclient_mock: AiohttpClientMocker, url: str) -> int:
     """How often ``url`` was requested."""
     return sum(1 for call in aioclient_mock.mock_calls if str(call[1]) == url)
@@ -101,6 +164,13 @@ def requests_to(aioclient_mock: AiohttpClientMocker, url: str) -> int:
 def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
     """Let HA load integrations from ``custom_components/``."""
     return
+
+
+@pytest.fixture(autouse=True)
+def config_dir(hass: HomeAssistant, tmp_path: Path) -> Path:
+    """A fresh configuration folder per test: backups are written there."""
+    hass.config.config_dir = str(tmp_path)
+    return tmp_path
 
 
 @pytest.fixture(autouse=True)

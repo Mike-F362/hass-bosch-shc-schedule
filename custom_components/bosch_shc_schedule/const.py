@@ -30,6 +30,11 @@ CONF_BOSCH_SHC_ENTRY_ID: Final = "bosch_shc_entry_id"
 CONF_SSL_CERTIFICATE: Final = "ssl_certificate"
 CONF_SSL_KEY: Final = "ssl_key"
 
+# Backups of a room's schedules, taken before every write, live in
+# <config>/bosch_shc_schedule/backups/; the newest ones per room are kept.
+BACKUP_FOLDER: Final = "backups"
+BACKUPS_PER_ROOM: Final = 50
+
 # Answer of the climate service for rooms without heating (seen 2026-12-08).
 HTTP_NOT_FOUND: Final = 404
 ERROR_ENTITY_NOT_FOUND: Final = "ENTITY_NOT_FOUND"

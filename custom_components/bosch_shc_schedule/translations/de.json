@@ -79,6 +79,90 @@
     },
     "activate_failed": {
       "message": "Aktivieren des Heizplans {option} fehlgeschlagen: {error}"
+    },
+    "not_loaded": {
+      "message": "Bosch SHC Heizpläne ist nicht geladen."
+    },
+    "room_not_found": {
+      "message": "Es gibt keinen Raum {room} mit Heizplänen."
+    },
+    "schedule_not_found": {
+      "message": "Den Heizplan gibt es nicht (mehr): {error}"
+    },
+    "schedule_read_only": {
+      "message": "Systempläne können nicht geändert werden: {error}"
+    },
+    "invalid_schedule": {
+      "message": "Der Heizplan ist ungültig: {error}"
+    },
+    "schedule_changed": {
+      "message": "Der Heizplan wurde inzwischen geändert, zum Beispiel in der Bosch-App. Bitte neu laden und die Änderung noch einmal vornehmen. ({error})"
+    },
+    "backup_not_found": {
+      "message": "Die Sicherung wurde nicht gefunden: {error}"
+    },
+    "backup_failed": {
+      "message": "Es wurde nichts geschrieben, weil die Sicherung fehlgeschlagen ist: {error}"
+    },
+    "write_failed": {
+      "message": "Schreiben auf den Controller fehlgeschlagen: {error}"
+    },
+    "no_room": {
+      "message": "Bitte einen Raum wählen: eine Entität von Bosch SHC Heizpläne oder eine Raum-ID."
+    },
+    "one_room_only": {
+      "message": "Eine Sicherung kann nur in genau einen Raum zurückgespielt werden."
+    }
+  },
+  "selector": {
+    "weekday": {
+      "options": {
+        "monday": "Montag",
+        "tuesday": "Dienstag",
+        "wednesday": "Mittwoch",
+        "thursday": "Donnerstag",
+        "friday": "Freitag",
+        "saturday": "Samstag",
+        "sunday": "Sonntag"
+      }
+    }
+  },
+  "services": {
+    "set_switch_points": {
+      "name": "Schaltpunkte setzen",
+      "description": "Ersetzt die Schaltpunkte eines oder mehrerer Tage in einem Heizplan. Der Raum wird vor dem Schreiben gesichert.",
+      "fields": {
+        "room_id": {
+          "name": "Raum-ID",
+          "description": "Raum-ID des Controllers (zum Beispiel hz_1), statt oder zusätzlich zum Ziel."
+        },
+        "schedule": {
+          "name": "Heizplan",
+          "description": "Name des Heizplans wie in der Auswahl-Entität."
+        },
+        "days": {
+          "name": "Tage",
+          "description": "Tage, die die neuen Schaltpunkte bekommen; die übrigen Tage bleiben, wie sie sind."
+        },
+        "switch_points": {
+          "name": "Schaltpunkte",
+          "description": "Liste aus Uhrzeit (HH:MM, 15-Minuten-Schritte, erster Punkt 00:00) und Temperatur (5 bis 30 °C in 0,5er-Schritten)."
+        }
+      }
+    },
+    "restore_backup": {
+      "name": "Sicherung zurückspielen",
+      "description": "Schreibt die Heizpläne eines Raums aus einer Sicherung zurück. Der aktive Plan bleibt unverändert; der aktuelle Stand wird vorher gesichert.",
+      "fields": {
+        "room_id": {
+          "name": "Raum-ID",
+          "description": "Raum-ID des Controllers (zum Beispiel hz_1), statt des Ziels."
+        },
+        "file": {
+          "name": "Sicherungsdatei",
+          "description": "Dateiname in bosch_shc_schedule/backups. Leer: die neueste Sicherung des Raums."
+        }
+      }
     }
   }
 }

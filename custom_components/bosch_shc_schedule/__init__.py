@@ -10,8 +10,11 @@ from homeassistant.config_entries import (
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.typing import ConfigType
 
+from .card import async_register_card
 from .connection import (
     CertificateError,
     ConnectionSettings,
@@ -21,8 +24,24 @@ from .connection import (
 )
 from .const import DOMAIN
 from .coordinator import BoschShcScheduleConfigEntry, BoschShcScheduleCoordinator
+from .services import async_register_services
+from .websocket import async_register_websocket_commands
 
 PLATFORMS: list[Platform] = [Platform.SELECT, Platform.SENSOR]
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register what lives as long as Home Assistant runs.
+
+    Websocket commands, actions and the card do not belong to one entry and
+    cannot all be unregistered, so they are set up once, here.
+    """
+    async_register_websocket_commands(hass)
+    async_register_services(hass)
+    await async_register_card(hass)
+    return True
 
 
 async def async_setup_entry(

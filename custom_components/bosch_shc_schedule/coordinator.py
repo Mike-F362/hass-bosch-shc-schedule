@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 import logging
+from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -18,14 +19,24 @@ from .api import (
     BoschShcResponseError,
     BoschShcScheduleClient,
 )
+from .backup import Backup, BackupReason, BackupStore
+from .changes import ProfilesChange, ScheduleNotFoundError, restore_steps, same_profiles
 from .const import (
+    BACKUP_FOLDER,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     ERROR_ENTITY_NOT_FOUND,
     HTTP_NOT_FOUND,
     ROOMS_REFRESH_INTERVAL,
 )
-from .models import ClimateState, Room, RoomSchedules
+from .models import (
+    ClimateState,
+    Room,
+    RoomSchedules,
+    Schedule,
+    ScheduleReadOnlyError,
+    validate_profiles,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -72,6 +83,7 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
         self._rooms_read_at: datetime | None = None
         self._failing_rooms: set[str] = set()
         self._write_lock = asyncio.Lock()
+        self.backups = BackupStore(Path(hass.config.path(DOMAIN, BACKUP_FOLDER)))
 
     async def _async_update_data(self) -> RoomDataById:
         try:
@@ -89,14 +101,88 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
             ) from err
         return data
 
-    async def async_activate_schedule(self, room_id: str, schedule_id: str) -> None:
-        """Make a schedule active, then re-read the room.
+    async def async_activate_schedule(
+        self, room_id: str, schedule_id: str
+    ) -> RoomData | None:
+        """Make a schedule active, then re-read the room and return it.
 
-        Writes are serialized so two calls cannot interleave on the controller.
+        Writes are serialized so two calls cannot interleave on the
+        controller, and each one is preceded by a backup of the room as read
+        right then. Raises ScheduleNotFoundError, BackupError, BoschShcError.
         """
         async with self._write_lock:
+            current = await self.client.get_room_schedules(room_id)
+            _require_schedule(current, schedule_id)
+            await self._async_backup(current, BackupReason.ACTIVATE, schedule_id)
             await self.client.activate_schedule(room_id, schedule_id)
-        await self.async_refresh_room(room_id)
+        return await self.async_refresh_room(room_id)
+
+    async def async_update_schedule(
+        self, room_id: str, schedule_id: str, change: ProfilesChange
+    ) -> RoomData | None:
+        """Write the profiles ``change`` derives from the schedule as read now.
+
+        The room is re-read under the write lock, the new profiles are
+        checked, the room is backed up, then the schedule is written; nothing
+        is written if any step before fails or the profiles are unchanged.
+        Returns the re-read room. Raises ScheduleNotFoundError,
+        ScheduleReadOnlyError, ScheduleValidationError, ScheduleChangedError,
+        BackupError, BoschShcError.
+        """
+        async with self._write_lock:
+            current = await self.client.get_room_schedules(room_id)
+            schedule = _require_schedule(current, schedule_id)
+            if schedule.is_read_only:
+                raise ScheduleReadOnlyError(
+                    f"Schedule {schedule_id} is a SYSTEM schedule and is not written"
+                )
+            profiles = change(schedule)
+            validate_profiles(profiles)
+            if same_profiles(schedule.profiles, profiles):
+                _LOGGER.debug("Schedule %s is unchanged, nothing written", schedule_id)
+            else:
+                await self._async_backup(current, BackupReason.UPDATE, schedule_id)
+                await self.client.update_schedule(room_id, schedule, profiles)
+        return await self.async_refresh_room(room_id)
+
+    async def async_restore_backup(self, backup: Backup) -> RoomData | None:
+        """Write back the profiles of every schedule that differs from ``backup``.
+
+        The current state is backed up first, so a restore can be undone, too.
+        The active schedule is left alone. Returns the re-read room. Raises
+        ScheduleValidationError, BackupError, BoschShcError.
+        """
+        room_id = backup.room_id
+        async with self._write_lock:
+            current = await self.client.get_room_schedules(room_id)
+            steps = restore_steps(current, backup.schedules)
+            if steps:
+                await self._async_backup(current, BackupReason.RESTORE)
+            for step in steps:
+                await self.client.update_schedule(room_id, step.schedule, step.profiles)
+        _LOGGER.info(
+            "Restored %d schedule(s) of room %s from %s",
+            len(steps),
+            room_id,
+            backup.file_name,
+        )
+        return await self.async_refresh_room(room_id)
+
+    async def _async_backup(
+        self,
+        schedules: RoomSchedules,
+        reason: BackupReason,
+        schedule_id: str | None = None,
+    ) -> None:
+        backup = Backup(
+            room_id=schedules.room_id,
+            created=dt_util.utcnow(),
+            reason=reason,
+            schedules=schedules,
+            schedule_id=schedule_id,
+        )
+        file_name = await self.hass.async_add_executor_job(self.backups.save, backup)
+        _LOGGER.debug("Backed up room %s to %s", schedules.room_id, file_name)
 
     async def async_refresh_room(self, room_id: str) -> RoomData | None:
         """Re-read one room right after a write and push it to the entities.
@@ -161,6 +247,15 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
             if _is_entity_not_found(err):
                 return None
             raise
+
+
+def _require_schedule(schedules: RoomSchedules, schedule_id: str) -> Schedule:
+    schedule = schedules.get(schedule_id)
+    if schedule is None:
+        raise ScheduleNotFoundError(
+            f"Room {schedules.room_id} has no schedule {schedule_id}"
+        )
+    return schedule
 
 
 def _is_entity_not_found(err: BoschShcResponseError) -> bool:

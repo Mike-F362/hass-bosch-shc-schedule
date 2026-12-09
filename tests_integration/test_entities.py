@@ -132,6 +132,8 @@ async def test_select_option_failure_raises_and_keeps_state(
     aioclient_mock: AiohttpClientMocker,
 ) -> None:
     aioclient_mock.clear_requests()
+    # The room is re-read for the backup taken before every write.
+    aioclient_mock.get(schedules_url("hz_1"), json=load_fixture("schedules_hz_1.json"))
     aioclient_mock.put(activate_url("hz_1", VACATION_ID), status=500)
 
     with pytest.raises(HomeAssistantError, match="Vacation"):

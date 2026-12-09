@@ -79,6 +79,90 @@
     },
     "activate_failed": {
       "message": "Activating the heating schedule {option} failed: {error}"
+    },
+    "not_loaded": {
+      "message": "Bosch SHC Schedules is not loaded."
+    },
+    "room_not_found": {
+      "message": "There is no room {room} with heating schedules."
+    },
+    "schedule_not_found": {
+      "message": "The heating schedule does not exist (any more): {error}"
+    },
+    "schedule_read_only": {
+      "message": "System schedules cannot be changed: {error}"
+    },
+    "invalid_schedule": {
+      "message": "The heating schedule is not valid: {error}"
+    },
+    "schedule_changed": {
+      "message": "The heating schedule was changed in the meantime, for example in the Bosch app. Reload it and make your change again. ({error})"
+    },
+    "backup_not_found": {
+      "message": "The backup was not found: {error}"
+    },
+    "backup_failed": {
+      "message": "Nothing was written because the backup failed: {error}"
+    },
+    "write_failed": {
+      "message": "Writing to the controller failed: {error}"
+    },
+    "no_room": {
+      "message": "Select a room: an entity of Bosch SHC Schedules or a room id."
+    },
+    "one_room_only": {
+      "message": "A backup can only be restored to exactly one room."
+    }
+  },
+  "selector": {
+    "weekday": {
+      "options": {
+        "monday": "Monday",
+        "tuesday": "Tuesday",
+        "wednesday": "Wednesday",
+        "thursday": "Thursday",
+        "friday": "Friday",
+        "saturday": "Saturday",
+        "sunday": "Sunday"
+      }
+    }
+  },
+  "services": {
+    "set_switch_points": {
+      "name": "Set switch points",
+      "description": "Replaces the switch points of one or more days in a heating schedule. The room is backed up before the write.",
+      "fields": {
+        "room_id": {
+          "name": "Room ID",
+          "description": "Room ID of the controller (for example hz_1), instead of or in addition to the target."
+        },
+        "schedule": {
+          "name": "Schedule",
+          "description": "Name of the heating schedule as shown by the select entity."
+        },
+        "days": {
+          "name": "Days",
+          "description": "Days that get the new switch points; the other days stay as they are."
+        },
+        "switch_points": {
+          "name": "Switch points",
+          "description": "List of time (HH:MM, 15-minute steps, first one 00:00) and temperature (5 to 30 °C in 0.5 steps)."
+        }
+      }
+    },
+    "restore_backup": {
+      "name": "Restore backup",
+      "description": "Writes back the heating schedules of a room from a backup. The active schedule is not changed; the current state is backed up first.",
+      "fields": {
+        "room_id": {
+          "name": "Room ID",
+          "description": "Room ID of the controller (for example hz_1), instead of the target."
+        },
+        "file": {
+          "name": "Backup file",
+          "description": "File name in bosch_shc_schedule/backups. Empty: the newest backup of the room."
+        }
+      }
     }
   }
 }

@@ -1,0 +1,50 @@
+set_switch_points:
+  target:
+    entity:
+      integration: bosch_shc_schedule
+      domain: select
+  fields:
+    room_id:
+      example: hz_1
+      selector:
+        text:
+          multiple: true
+    schedule:
+      required: true
+      example: Workday
+      selector:
+        text:
+    days:
+      required: true
+      example: '["monday", "tuesday"]'
+      selector:
+        select:
+          multiple: true
+          translation_key: weekday
+          options:
+            - monday
+            - tuesday
+            - wednesday
+            - thursday
+            - friday
+            - saturday
+            - sunday
+    switch_points:
+      required: true
+      example: '[{"time": "00:00", "temperature": 17.0}, {"time": "06:30", "temperature": 21.0}]'
+      selector:
+        object:
+restore_backup:
+  target:
+    entity:
+      integration: bosch_shc_schedule
+      domain: select
+  fields:
+    room_id:
+      example: hz_1
+      selector:
+        text:
+    file:
+      example: hz_1_20261209T143005123456Z.json
+      selector:
+        text:

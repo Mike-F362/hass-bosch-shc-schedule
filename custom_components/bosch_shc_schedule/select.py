@@ -9,6 +9,8 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .api import BoschShcError
+from .backup import BackupError
+from .changes import ScheduleNotFoundError
 from .const import DOMAIN
 from .coordinator import BoschShcScheduleConfigEntry, BoschShcScheduleCoordinator
 from .entity import (
@@ -59,7 +61,7 @@ class HeatingScheduleSelect(BoschShcScheduleEntity, SelectEntity):
             )
         try:
             await self.coordinator.async_activate_schedule(self.room_id, schedule.id)
-        except BoschShcError as err:
+        except (BoschShcError, BackupError, ScheduleNotFoundError) as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="activate_failed",
