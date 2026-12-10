@@ -24,9 +24,11 @@ htmlcov/
 .DS_Store
 Thumbs.db
 
-# Local Claude Code notes and skills (may hold local hosts and paths)
+# Local Claude Code notes and settings (may hold local hosts and paths).
+# The project skills in .claude/skills/ are shared and must stay anonymous.
 CLAUDE.md
-.claude/
+.claude/*
+!.claude/skills/
 
 # Real controller dumps and backups carry room names and the household's
 # routine - keep them out of the repository. Fixtures in tests/ are made up.
