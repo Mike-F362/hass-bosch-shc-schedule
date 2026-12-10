@@ -24,8 +24,9 @@ htmlcov/
 .DS_Store
 Thumbs.db
 
-# Local agent settings
-.claude/settings.local.json
+# Local Claude Code notes and skills (may hold local hosts and paths)
+CLAUDE.md
+.claude/
 
 # Real controller dumps and backups carry room names and the household's
 # routine - keep them out of the repository. Fixtures in tests/ are made up.
