@@ -523,3 +523,28 @@ def test_labels_two_unnamed_with_same_prefix():
         "abcd-1": "Plan abcd",
         "abcd-2": "Plan abcd (2)",
     }
+
+
+def test_sorted_labels_named_then_unnamed_then_system():
+    schedules = (
+        _schedule("sys", None, "SYSTEM"),
+        _schedule("bbbb", None),
+        _schedule("n1", "work"),
+        _schedule("aaaa", ""),
+        _schedule("n2", "\u00c4pfel"),
+        _schedule("n3", "Vacation"),
+        _schedule("n4", "apple"),
+    )
+    room = RoomSchedules("hz_1", None, False, schedules)
+    expected = [
+        "\u00c4pfel",
+        "apple",
+        "Vacation",
+        "work",
+        "Plan aaaa",
+        "Plan bbbb",
+        "System",
+    ]
+    assert room.sorted_labels == expected
+    reordered = RoomSchedules("hz_1", None, False, schedules[::-1])
+    assert reordered.sorted_labels == expected

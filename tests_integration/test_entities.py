@@ -77,9 +77,9 @@ async def test_select_shows_active_plan_and_all_labels(
     assert state.state == "Workday"
     assert state.attributes[ATTR_OPTIONS] == [
         "Vacation",
-        "System",
         "Workday",
         "Plan abcd",
+        "System",
     ]
 
 

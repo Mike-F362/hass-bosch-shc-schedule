@@ -42,8 +42,8 @@ class HeatingScheduleSelect(BoschShcScheduleEntity, SelectEntity):
 
     @property
     def options(self) -> list[str]:
-        """Labels of all plans of the room, in the controller's order."""
-        return list(self.room_data.schedules.labels.values())
+        """Labels of all plans of the room: named, unnamed, then "System"."""
+        return self.room_data.schedules.sorted_labels
 
     @property
     def current_option(self) -> str | None:

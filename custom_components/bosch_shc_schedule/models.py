@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 import re
 from typing import Any, Final, TypeGuard
+import unicodedata
 
 DAYS: Final = (
     "MONDAY",
@@ -400,6 +401,12 @@ def schedule_labels(schedules: Iterable[Schedule]) -> dict[str, str]:
     return labels
 
 
+def _sort_key(text: str) -> str:
+    """Case- and accent-insensitive key, so "Äpfel" sorts next to "apple"."""
+    decomposed = unicodedata.normalize("NFKD", text.casefold())
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
+
 @dataclass(frozen=True, slots=True)
 class Room:
     """A room as listed by ``GET /rooms``."""
@@ -468,6 +475,26 @@ class RoomSchedules:
     def labels(self) -> dict[str, str]:
         """Unique labels per schedule id, see :func:`schedule_labels`."""
         return schedule_labels(self.schedules)
+
+    @property
+    def sorted_labels(self) -> list[str]:
+        """Labels for pick lists: named plans A-Z, then unnamed, then SYSTEM.
+
+        The controller's own order is not stable: a firmware update was seen
+        to reorder ``scheduleData``.
+        """
+        labels = self.labels
+
+        def key(schedule: Schedule) -> tuple[bool, bool, str, str]:
+            label = labels[schedule.id]
+            return (
+                schedule.is_system,
+                schedule.display_name is None,
+                _sort_key(label),
+                label,
+            )
+
+        return [labels[schedule.id] for schedule in sorted(self.schedules, key=key)]
 
     def schedule_by_label(self, label: str) -> Schedule | None:
         """Return the schedule shown under ``label``, if any."""
