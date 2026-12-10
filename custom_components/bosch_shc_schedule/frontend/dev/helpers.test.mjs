@@ -6,23 +6,42 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
-/** Load the card in a sandbox with just enough DOM stubs to register it. */
-function loadHelpers() {
-  const registry = new Map();
+/** Minimal custom element registry; whenDefined resolves via resolveWhenDefined(). */
+function createRegistry() {
+  const definitions = new Map();
+  const waiting = new Map();
+  return {
+    definitions,
+    get: (name) => definitions.get(name),
+    define: (name, cls) => definitions.set(name, cls),
+    whenDefined: (name) => new Promise((resolve) => waiting.set(name, resolve)),
+    resolveWhenDefined: (name) => waiting.get(name)?.(),
+  };
+}
+
+const CARD_SOURCE = readFileSync(fileURLToPath(new URL("../bosch-schedule-card.js", import.meta.url)), "utf8");
+
+/** Run the card file in a sandbox with just enough DOM stubs to register it. */
+function runCard({ registry = createRegistry(), isHomeAssistantPage = false } = {}) {
   const sandbox = {
     HTMLElement: class {},
-    customElements: {
-      get: (name) => registry.get(name),
-      define: (name, cls) => registry.set(name, cls),
+    customElements: registry,
+    document: {
+      documentElement: { lang: "en" },
+      querySelector: (selector) => (isHomeAssistantPage && selector === "home-assistant" ? {} : null),
     },
-    document: { documentElement: { lang: "en" } },
     navigator: { language: "en" },
     console: { info() {} },
     Intl,
   };
   sandbox.window = sandbox;
-  const source = readFileSync(fileURLToPath(new URL("../bosch-schedule-card.js", import.meta.url)), "utf8");
-  vm.runInNewContext(source, sandbox);
+  vm.runInNewContext(CARD_SOURCE, sandbox);
+  return sandbox;
+}
+
+function loadHelpers() {
+  const registry = createRegistry();
+  const sandbox = runCard({ registry });
   return { helpers: registry.get("bosch-schedule-card").helpers, customCards: sandbox.customCards };
 }
 
@@ -36,6 +55,34 @@ const slot = (points) => plain(h.findInsertSlot(points));
 test("registers the card in the card picker", () => {
   assert.equal(customCards.length, 1);
   assert.equal(customCards[0].type, "bosch-schedule-card");
+});
+
+test("on a Home Assistant page the card waits for HA's registry", async () => {
+  // HA swaps window.customElements for its scoped registry polyfill while it
+  // starts; a define before that only reaches the native registry.
+  const native = createRegistry();
+  const sandbox = runCard({ registry: native, isHomeAssistantPage: true });
+  assert.equal(native.get("bosch-schedule-card"), undefined);
+  const scoped = createRegistry();
+  sandbox.customElements = scoped;
+  native.resolveWhenDefined("home-assistant");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(typeof scoped.get("bosch-schedule-card"), "function");
+  assert.equal(native.get("bosch-schedule-card"), undefined);
+  assert.equal(sandbox.customCards.length, 1);
+});
+
+test("outside Home Assistant (demo) the card is defined at once", () => {
+  const registry = createRegistry();
+  runCard({ registry });
+  assert.equal(typeof registry.get("bosch-schedule-card"), "function");
+});
+
+test("loading the file twice defines the card only once", () => {
+  const registry = createRegistry();
+  runCard({ registry });
+  assert.doesNotThrow(() => runCard({ registry }));
+  assert.equal(registry.definitions.size, 1);
 });
 
 test("parseTime and formatTime round-trip and reject malformed values", () => {

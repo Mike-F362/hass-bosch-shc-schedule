@@ -19,7 +19,7 @@
   "use strict";
 
   const CARD_TYPE = "bosch-schedule-card";
-  const CARD_VERSION = "0.2.0";
+  const CARD_VERSION = "0.2.1";
   const DOCUMENTATION_URL = "https://github.com/Mike-F362/hass-bosch-shc-schedule";
 
   const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
@@ -1672,8 +1672,8 @@
           <span class="swatch" style="background:${color.bg}"></span>
           <span class="time">${index === 0 ? this._renderFixedTime(point) : this._renderTimeSelects(point, index, timeInvalid)}</span>
           ${this._renderTemperatureControl(point, index, temperatureInvalid)}
-          <span class="grow"><span class="until">${escapeHtml(this._untilText(points, index))}</span></span>
           ${index === 0 ? `<span class="icon-spacer"></span>` : this._renderDeleteButton(index)}
+          <span class="grow"><span class="until">${escapeHtml(this._untilText(points, index))}</span></span>
         </div>`;
     }
 
@@ -1841,8 +1841,30 @@
     numberLocale,
   });
 
-  if (!customElements.get(CARD_TYPE)) {
-    customElements.define(CARD_TYPE, BoschScheduleCard);
+  /** Define the card in whatever registry is global right now, once. */
+  function defineCard() {
+    const registry = window.customElements;
+    if (!registry.get(CARD_TYPE)) registry.define(CARD_TYPE, BoschScheduleCard);
+  }
+
+  /**
+   * Home Assistant replaces window.customElements with a scoped custom element
+   * registry polyfill while its app bundle starts. This file is imported in
+   * parallel and may run first; a define at that moment only reaches the
+   * native registry, HA's registry never learns the card, and HA shows
+   * "Custom element doesn't exist". So on an HA page wait until HA's root
+   * element is defined (its registry is in place by then) before defining.
+   */
+  function defineCardWhenRegistryReady() {
+    const isHomeAssistantPage = Boolean(document.querySelector && document.querySelector("home-assistant"));
+    if (!isHomeAssistantPage) {
+      defineCard();
+      return;
+    }
+    window.customElements.whenDefined("home-assistant").then(defineCard);
+  }
+
+  function announceCard() {
     const documentLanguage = pickLanguage(
       (document.documentElement && document.documentElement.lang) || (navigator && navigator.language),
     );
@@ -1858,4 +1880,7 @@
     }
     console.info(`%c BOSCH-SCHEDULE-CARD %c ${CARD_VERSION} `, "background:#ea0016;color:#fff", "");
   }
+
+  defineCardWhenRegistryReady();
+  announceCard();
 })();
