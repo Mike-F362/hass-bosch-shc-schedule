@@ -237,17 +237,16 @@ test("axisLabels labels every hour and flags the odd ones and the edges", () => 
   assert.equal(labels[12].percent, 50);
 });
 
-test("splitOverviewRooms keeps rooms with schedules as tiles, in order", () => {
+test("overviewRooms keeps only rooms with schedules, in order", () => {
   const rooms = [
     { room_id: "hz_1", schedules: [{ id: "a" }] },
     { room_id: "hz_2", schedules: [] },
     { room_id: "hz_3", schedules: [{ id: "b" }] },
     { room_id: "hz_4" },
+    null,
   ];
-  const { tiles, withoutSchedules } = plain(h.splitOverviewRooms(rooms));
-  assert.deepEqual(tiles.map((r) => r.room_id), ["hz_1", "hz_3"]);
-  assert.deepEqual(withoutSchedules.map((r) => r.room_id), ["hz_2", "hz_4"]);
-  assert.deepEqual(plain(h.splitOverviewRooms(null)), { tiles: [], withoutSchedules: [] });
+  assert.deepEqual(plain(h.overviewRooms(rooms)).map((r) => r.room_id), ["hz_1", "hz_3"]);
+  assert.deepEqual(plain(h.overviewRooms(null)), []);
 });
 
 test("shownSchedule prefers the active schedule, else the first", () => {
@@ -274,4 +273,69 @@ test("validateConfig rejects unknown layouts and odd tile widths", () => {
     assert.throws(() => h.validateConfig({ min_tile_width: bad }), /'min_tile_width'/, String(bad));
   }
   assert.throws(() => h.validateConfig({ room: 1 }), /'room'/);
+});
+
+test("normalizeExtraClimates accepts entity ids and objects", () => {
+  assert.deepEqual(plain(h.normalizeExtraClimates(undefined)), []);
+  assert.deepEqual(plain(h.normalizeExtraClimates(["climate.hallway", { entity: "climate.attic", name: "Attic" }])), [
+    { entity: "climate.hallway", name: null, note: null },
+    { entity: "climate.attic", name: "Attic", note: null },
+  ]);
+  assert.equal(h.normalizeExtraClimates([{ entity: "climate.a", note: "In the app" }])[0].note, "In the app");
+});
+
+test("normalizeExtraClimates rejects other domains and malformed entries", () => {
+  assert.throws(() => h.normalizeExtraClimates("climate.hallway"), /must be a list/);
+  for (const bad of ["sensor.hallway", "climate.", "climate.Hall Way", 3, {}, { entity: "climate.a", name: 3 }]) {
+    assert.throws(() => h.normalizeExtraClimates([bad]), /'extra_climates' entry 1/, JSON.stringify(bad));
+  }
+  assert.throws(() => h.validateConfig({ extra_climates: ["light.x"] }), /'extra_climates'/);
+});
+
+test("areaNameOf uses the entity's area, else its device's", () => {
+  const hass = {
+    entities: {
+      "climate.a": { area_id: "hall" },
+      "climate.b": { device_id: "dev1" },
+      "climate.c": { device_id: "dev2" },
+    },
+    devices: { dev1: { area_id: "attic" }, dev2: {} },
+    areas: { hall: { name: "Hallway" }, attic: { name: "Attic" } },
+  };
+  assert.equal(h.areaNameOf(hass, "climate.a"), "Hallway");
+  assert.equal(h.areaNameOf(hass, "climate.b"), "Attic");
+  assert.equal(h.areaNameOf(hass, "climate.c"), null);
+  assert.equal(h.areaNameOf(hass, "climate.unknown"), null);
+  assert.equal(h.areaNameOf({}, "climate.a"), null);
+});
+
+test("climateTileData reads temperatures and mode from the state object", () => {
+  const entry = { entity: "climate.hallway", name: null, note: null };
+  const state = {
+    state: "heat",
+    attributes: { friendly_name: "Hallway thermostat", current_temperature: 19.5, temperature: "20" },
+  };
+  assert.deepEqual(plain(h.climateTileData(entry, state, "Hallway")), {
+    entity: "climate.hallway",
+    name: "Hallway",
+    exists: true,
+    available: true,
+    current: 19.5,
+    target: 20,
+    mode: "heat",
+    note: null,
+  });
+  assert.equal(h.climateTileData(entry, state, null).name, "Hallway thermostat");
+  assert.equal(h.climateTileData({ ...entry, name: "Own name" }, state, "Hallway").name, "Own name");
+});
+
+test("climateTileData marks unavailable and missing entities", () => {
+  const entry = { entity: "climate.hallway", name: null, note: null };
+  const unavailable = plain(h.climateTileData(entry, { state: "unavailable", attributes: { temperature: 20 } }, null));
+  assert.equal(unavailable.available, false);
+  assert.equal(unavailable.exists, true);
+  assert.equal(unavailable.target, null);
+  const missing = plain(h.climateTileData(entry, undefined, null));
+  assert.equal(missing.exists, false);
+  assert.equal(missing.name, "climate.hallway");
 });

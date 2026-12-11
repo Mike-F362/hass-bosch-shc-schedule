@@ -12,6 +12,7 @@
     URL parameters (for screenshots): layout=single|overview, theme=dark,
     lang=en, width=<px>, admin=0, open=<room_id>, day=<MONDAY..SUNDAY>,
     dirty=1 (opens the day and changes one temperature).
+    Two made-up thermostats outside the controller come in via extra_climates.
   -->
   <style>
     body {
@@ -176,7 +177,7 @@
         ],
       },
       {
-        room_id: "hz_9", name: "Hallway", active_schedule_id: "h1", has_free_slots: true,
+        room_id: "hz_9", name: "Landing", active_schedule_id: "h1", has_free_slots: true,
         current_temperature: 18.3,
         next_change: { time: "06:00", temperature: 19 },
         schedules: [
@@ -258,6 +259,22 @@
       }
     }
 
+    // Thermostats outside the controller (made up), shown via extra_climates.
+    const climateStates = {
+      "climate.hallway_thermostat": {
+        entity_id: "climate.hallway_thermostat", state: "heat",
+        attributes: { friendly_name: "Hallway thermostat", current_temperature: 18.5, temperature: 19 },
+      },
+      "climate.workshop_thermostat": {
+        entity_id: "climate.workshop_thermostat", state: "unavailable",
+        attributes: { friendly_name: "Workshop" },
+      },
+    };
+    const HVAC_MODES = {
+      en: { heat: "Heat", off: "Off", auto: "Auto" },
+      de: { heat: "Heizen", off: "Aus", auto: "Automatisch" },
+    };
+
     let hass;
     const card = document.getElementById("card");
     const params = new URLSearchParams(location.search);
@@ -268,13 +285,24 @@
         user: { name: "Demo", is_admin: byId("admin").checked },
         language: lang,
         locale: { language: lang, number_format: "language", time_format: "language" },
-        states: {},
+        states: climateStates,
+        entities: { "climate.hallway_thermostat": { device_id: "dev_hallway" } },
+        devices: { dev_hallway: { area_id: "hallway" } },
+        areas: { hallway: { name: "Hallway" } },
+        formatEntityState: (stateObj) => (HVAC_MODES[lang] || HVAC_MODES.en)[stateObj.state] || stateObj.state,
         callWS,
       };
       card.hass = hass;
     }
     function applyConfig() {
-      card.setConfig({ layout: byId("layout").value, room: "hz_1" });
+      card.setConfig({
+        layout: byId("layout").value,
+        room: "hz_1",
+        extra_climates: [
+          "climate.hallway_thermostat",
+          { entity: "climate.workshop_thermostat", name: "Workshop" },
+        ],
+      });
     }
     function applyTheme() {
       document.documentElement.className = byId("dark").checked ? "dark" : "light";
@@ -323,6 +351,7 @@
       }
     })();
 
+    card.addEventListener("hass-more-info", (ev) => log(`hass-more-info ${ev.detail.entityId}`));
     byId("layout").addEventListener("change", applyConfig);
     byId("admin").addEventListener("change", pushHass);
     byId("lang").addEventListener("change", pushHass);

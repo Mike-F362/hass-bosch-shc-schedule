@@ -12,8 +12,13 @@ project uses [Semantic Versioning](https://semver.org/).
   in a grid (`min_tile_width`, default 360 px). **Edit** opens the editor below
   the tile's week bars; the tile keeps its width and only grows downward.
   Unsaved changes are confirmed before another tile opens or the open tile
-  closes. Rooms without schedules are named in one line instead of getting
-  empty tiles. The single-room layout stays the default.
+  closes. Rooms without schedules are left out. The single-room layout stays
+  the default.
+- Card option `extra_climates`: plain tiles in the same grid for thermostats
+  the controller does not control (any `climate` entity, optional `name` and
+  `note`). They show current and target temperature and mode from Home
+  Assistant and a hint that the schedule is kept in the device or its app;
+  tapping opens the more-info dialog. No week bars, no editor.
 - Measured and target temperature per room: the integration also reads the
   room's `TemperatureLevel` service (the value the Bosch app shows as measured
   temperature) and sends `current_temperature` and `setpoint_temperature` with

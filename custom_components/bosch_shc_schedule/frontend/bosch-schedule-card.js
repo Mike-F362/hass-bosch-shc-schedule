@@ -22,12 +22,15 @@
  *   room: room_id                        - single: room selected at first
  *   title: string                        - card title
  *   min_tile_width: 240..1200            - overview: minimum tile width in px (default 360)
+ *   extra_climates: [climate.x | {entity, name?, note?}]
+ *                                        - overview: plain tiles for thermostats outside the
+ *                                          controller (values from HA, tap opens more-info)
  */
 (() => {
   "use strict";
 
   const CARD_TYPE = "bosch-schedule-card";
-  const CARD_VERSION = "0.3.1";
+  const CARD_VERSION = "0.4.0";
   const DOCUMENTATION_URL = "https://github.com/Mike-F362/hass-bosch-shc-schedule";
 
   const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
@@ -51,6 +54,8 @@
   const LAYOUT_OVERVIEW = "overview";
   const LAYOUTS = [LAYOUT_SINGLE, LAYOUT_OVERVIEW];
   const DEFAULT_MIN_TILE_WIDTH = 360;
+  const CLIMATE_ENTITY_ID = /^climate\.[a-z0-9_]+$/;
+  const UNAVAILABLE_STATES = ["unavailable", "unknown"];
   const MIN_TILE_WIDTH_RANGE = [240, 1200];
   const REFRESH_MIN_INTERVAL_MS = 10000;
   const SUCCESS_NOTICE_MS = 4000;
@@ -130,7 +135,13 @@
       close_room_label: "Close {room}",
       current_temp: "Now",
       setpoint_temp: "Target",
-      rooms_without_schedules: "Without heating schedule: {rooms}",
+      details: "Details",
+      details_label: "Show details of {name}",
+      mode: "Mode",
+      status: "Status",
+      unavailable: "unavailable",
+      entity_missing: "entity not found",
+      external_schedule: "Schedule is kept in the device or its own app, not here.",
       no_data: "no data",
       err_empty: "The day has no switch points. Add one.",
       err_first: "The first switch point must be at 00:00.",
@@ -219,7 +230,13 @@
       close_room_label: "{room} schließen",
       current_temp: "Ist",
       setpoint_temp: "Soll",
-      rooms_without_schedules: "Ohne Heizplan: {rooms}",
+      details: "Details",
+      details_label: "Details von {name} anzeigen",
+      mode: "Betriebsart",
+      status: "Status",
+      unavailable: "nicht verfügbar",
+      entity_missing: "Entität nicht gefunden",
+      external_schedule: "Zeitplan liegt im Gerät bzw. in dessen eigener App, nicht hier.",
       no_data: "keine Daten",
       err_empty: "Der Tag hat keine Schaltpunkte. Füge einen hinzu.",
       err_first: "Der erste Schaltpunkt muss auf 00:00 liegen.",
@@ -475,19 +492,61 @@
     };
   }
 
+  /** Rooms the overview shows as tiles: only those with heating schedules. */
+  function overviewRooms(rooms) {
+    return (rooms || []).filter((room) => room && Array.isArray(room.schedules) && room.schedules.length > 0);
+  }
+
   /**
-   * Split rooms for the overview: rooms with schedules become tiles, the
-   * others are only named in one line (an empty tile would stretch its grid
-   * row to the height of its neighbours and show nothing).
+   * Normalize the `extra_climates` option to [{entity, name, note}]. Entries
+   * are climate entity ids or objects {entity, name?, note?}; throws on
+   * anything else.
    */
-  function splitOverviewRooms(rooms) {
-    const tiles = [];
-    const withoutSchedules = [];
-    for (const room of rooms || []) {
-      if (room && Array.isArray(room.schedules) && room.schedules.length) tiles.push(room);
-      else if (room) withoutSchedules.push(room);
-    }
-    return { tiles, withoutSchedules };
+  function normalizeExtraClimates(value) {
+    if (value === undefined || value === null) return [];
+    if (!Array.isArray(value)) throw new Error("'extra_climates' must be a list of climate entity ids");
+    return value.map((item, index) => {
+      const entry = typeof item === "string" ? { entity: item } : item;
+      const position = index + 1;
+      if (!entry || typeof entry !== "object" || typeof entry.entity !== "string" || !CLIMATE_ENTITY_ID.test(entry.entity)) {
+        throw new Error(`'extra_climates' entry ${position} needs a climate entity id, e.g. climate.hallway`);
+      }
+      for (const key of ["name", "note"]) {
+        if (entry[key] !== undefined && typeof entry[key] !== "string") {
+          throw new Error(`'extra_climates' entry ${position}: '${key}' must be a string`);
+        }
+      }
+      return { entity: entry.entity, name: entry.name || null, note: entry.note || null };
+    });
+  }
+
+  /** Name of the area of an entity (its own area, else its device's), or null. */
+  function areaNameOf(hass, entityId) {
+    const entity = hass && hass.entities ? hass.entities[entityId] : null;
+    if (!entity) return null;
+    const device = entity.device_id && hass.devices ? hass.devices[entity.device_id] : null;
+    const areaId = entity.area_id || (device && device.area_id) || null;
+    const area = areaId && hass.areas ? hass.areas[areaId] : null;
+    return (area && area.name) || null;
+  }
+
+  /**
+   * What a tile for a thermostat outside the controller shows, taken from its
+   * Home Assistant state object (undefined if the entity does not exist).
+   */
+  function climateTileData(entry, stateObj, areaName) {
+    const attributes = (stateObj && stateObj.attributes) || {};
+    const available = Boolean(stateObj) && !UNAVAILABLE_STATES.includes(stateObj.state);
+    return {
+      entity: entry.entity,
+      name: entry.name || areaName || attributes.friendly_name || entry.entity,
+      exists: Boolean(stateObj),
+      available,
+      current: available ? parseTemperature(attributes.current_temperature) : null,
+      target: available ? parseTemperature(attributes.temperature) : null,
+      mode: available ? stateObj.state : null,
+      note: entry.note,
+    };
   }
 
   /** Schedule a closed tile shows: the active one, else the first. */
@@ -508,6 +567,7 @@
     if (config.layout !== undefined && !LAYOUTS.includes(config.layout)) {
       throw new Error(`'layout' must be one of: ${LAYOUTS.join(", ")}`);
     }
+    normalizeExtraClimates(config.extra_climates);
     const [minWidth, maxWidth] = MIN_TILE_WIDTH_RANGE;
     const tileWidth = config.min_tile_width;
     if (tileWidth !== undefined && (!Number.isInteger(tileWidth) || tileWidth < minWidth || tileWidth > maxWidth)) {
@@ -876,7 +936,8 @@
     .tile .pickers { grid-template-columns: minmax(0, 1fr); }
     div.day-row { display: flex; align-items: center; gap: 6px; padding: 3px 0; cursor: pointer; }
     div.day-row:hover .bar { filter: brightness(1.05); }
-    .without { margin-top: 12px; font-size: 0.85em; color: var(--secondary-text-color, #727272); }
+    .climate-tile { cursor: pointer; }
+    .climate-tile .note { margin-top: 6px; }
     @container (max-width: 480px) {
       .point .until { display: none; }
     }
@@ -913,6 +974,7 @@
     "reload"() { this._loadRooms(); },
     "open-tile"(el) { this._requestOpenTile(el.dataset.room, el.dataset.day || null); },
     "close-tile"() { this._requestCloseTile(); },
+    "more-info"(el) { this._openMoreInfo(el.dataset.entity); },
     "dismiss"() { this._dismissNotice(); },
   };
 
@@ -946,6 +1008,8 @@
       this._roomId = null;
       this._scheduleId = null;
       this._tileOpen = false; // overview: the tile of _roomId is open for editing
+      this._extraClimates = []; // overview: [{entity, name, note}] from extra_climates
+      this._extraStates = []; // their state objects at the last render check
       this._draft = null; // {roomId, scheduleId, profiles} while editing
       this._editDay = null;
       this._copyTargets = new Set();
@@ -988,6 +1052,8 @@
       const validated = validateConfig(config);
       const roomChanged = validated.room !== this._config.room;
       this._config = validated;
+      this._extraClimates = normalizeExtraClimates(validated.extra_climates);
+      this._extraStates = [];
       if (!this._isOverview() && roomChanged && validated.room && !this._isDirty() && this._findRoom(validated.room)) {
         this._applySelect(validated.room, null);
       }
@@ -998,8 +1064,9 @@
       const isFirst = !this._hass;
       this._hass = hass;
       const userOrLocaleChanged = this._applyUserAndLocale(hass);
+      const extraChanged = this._extraClimatesChanged(hass);
       if (this._rooms === null && !this._loading && !this._loadError && hass) this._loadRooms();
-      if (isFirst || userOrLocaleChanged || this._nowMarkerIsStale()) this._scheduleRender();
+      if (isFirst || userOrLocaleChanged || extraChanged || this._nowMarkerIsStale()) this._scheduleRender();
     }
 
     get hass() {
@@ -1028,6 +1095,21 @@
 
     _isOverview() {
       return this._config.layout === LAYOUT_OVERVIEW;
+    }
+
+    /** Cheap check in the hass setter: did the state of an extra thermostat change? */
+    _extraClimatesChanged(hass) {
+      if (!this._isOverview() || !this._extraClimates.length) return false;
+      const states = this._extraClimates.map((entry) => (hass && hass.states ? hass.states[entry.entity] : undefined));
+      const changed =
+        states.length !== this._extraStates.length || states.some((state, index) => state !== this._extraStates[index]);
+      this._extraStates = states;
+      return changed;
+    }
+
+    _openMoreInfo(entityId) {
+      if (!entityId) return;
+      this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true }));
     }
 
     // ---- user, language and formatting
@@ -1624,19 +1706,55 @@
 
     _renderOverview() {
       const strings = this._strings;
-      const { tiles, withoutSchedules } = splitOverviewRooms(this._rooms);
+      const rooms = overviewRooms(this._rooms);
       const openRoomId = this._tileOpen ? this._roomId : null;
       const minWidth = this._config.min_tile_width || DEFAULT_MIN_TILE_WIDTH;
       const notice = openRoomId ? "" : this._renderNotice("top");
-      const html = tiles
+      const roomTiles = rooms
         .map((room) => (room.room_id === openRoomId ? this._renderOpenTile(room) : this._renderClosedTile(room)))
         .join("");
-      const names = withoutSchedules.map((room) => room.name || room.room_id).join(", ");
-      const without = names
-        ? `<div class="without">${escapeHtml(fillTemplate(strings.rooms_without_schedules, { rooms: names }))}</div>`
-        : "";
-      const empty = tiles.length ? "" : renderMessage("info", escapeHtml(strings.no_rooms));
-      return `${notice}${empty}<div class="tiles" style="--bsc-tile-min:${Number(minWidth)}px">${html}</div>${without}`;
+      const climateTiles = this._extraClimates.map((entry) => this._renderClimateTile(entry)).join("");
+      const empty = rooms.length || this._extraClimates.length ? "" : renderMessage("info", escapeHtml(strings.no_rooms));
+      return `${notice}${empty}<div class="tiles" style="--bsc-tile-min:${Number(minWidth)}px">${roomTiles}${climateTiles}</div>`;
+    }
+
+    /** Plain tile for a thermostat outside the controller: values only, its schedule lives elsewhere. */
+    _renderClimateTile(entry) {
+      const strings = this._strings;
+      const stateObj = this._hass && this._hass.states ? this._hass.states[entry.entity] : undefined;
+      const data = climateTileData(entry, stateObj, areaNameOf(this._hass, entry.entity));
+      const titleId = `climate-title-${entry.entity}`;
+      const items = [];
+      if (!data.available) {
+        items.push([strings.status, data.exists ? strings.unavailable : `${strings.entity_missing} (${entry.entity})`]);
+      } else {
+        if (Number.isFinite(data.current)) items.push([strings.current_temp, `${this._formatTemp(data.current, 1)}${DEGREE}`]);
+        if (Number.isFinite(data.target)) items.push([strings.setpoint_temp, `${this._formatTemp(data.target, 1)}${DEGREE}`]);
+        const modeText = this._hass && this._hass.formatEntityState ? this._hass.formatEntityState(stateObj) : data.mode;
+        items.push([strings.mode, modeText]);
+      }
+      const info = items
+        .map(([label, value]) => `<span class="item">${escapeHtml(label)}: <strong>${escapeHtml(value)}</strong></span>`)
+        .join(` <span class="sep" aria-hidden="true">·</span> `);
+      const details = renderButton({
+        action: "more-info",
+        focusKey: `more-info-${entry.entity}`,
+        labelHtml: `${decorativeIcon("›")} ${escapeHtml(strings.details)}`,
+        ariaLabel: fillTemplate(strings.details_label, { name: data.name }),
+        disabled: !data.exists,
+        data: { entity: entry.entity },
+      });
+      // The whole tile opens the details for pointer users; keyboard uses the button.
+      const tileAction = data.exists ? ` data-action="more-info" data-entity="${escapeHtml(entry.entity)}"` : "";
+      return `
+        <section class="tile climate-tile${data.available ? "" : " unavailable"}" aria-labelledby="${escapeHtml(titleId)}"${tileAction}>
+          <div class="tile-head">
+            <h3 class="tile-title" id="${escapeHtml(titleId)}" title="${escapeHtml(data.name)}">${escapeHtml(data.name)}</h3>
+            ${details}
+          </div>
+          <div class="info">${info}</div>
+          <div class="note">${escapeHtml(data.note || strings.external_schedule)}</div>
+        </section>`;
     }
 
     _renderClosedTile(room) {
@@ -2181,7 +2299,10 @@
     tickLevel,
     axisTicks,
     axisLabels,
-    splitOverviewRooms,
+    overviewRooms,
+    normalizeExtraClimates,
+    areaNameOf,
+    climateTileData,
     shownSchedule,
     validateConfig,
     findInsertSlot,

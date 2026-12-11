@@ -71,6 +71,11 @@ layout: overview    # optional: single (Standard) oder overview
 room: hz_1          # optional, single: anfangs gewählter Raum
 title: Heizpläne    # optional: Standard ist "Heizpläne"
 min_tile_width: 360 # optional, overview: Mindestbreite einer Kachel in px (240–1200)
+extra_climates:     # optional, overview: Thermostate außerhalb des Controllers
+  - climate.hobbyraum
+  - entity: climate.dachboden
+    name: Dachboden                # optional: Standard ist der Bereich, sonst der Anzeigename
+    note: Zeitplan im Router       # optional: ersetzt den Standardhinweis
 ```
 
 `layout: single` zeigt einen Raum mit Raumauswahl. `layout: overview` zeigt
@@ -79,8 +84,16 @@ Ist- und Solltemperatur, Wochenbalken); die Kacheln verteilen sich auf so
 viele Spalten, wie Platz ist. **Bearbeiten** öffnet den Editor unter den
 Wochenbalken der Kachel; die Kachel behält ihre Breite. Offen ist immer nur
 eine Kachel, und ungespeicherte Änderungen werden bestätigt, bevor eine andere
-Kachel aufgeht oder die Kachel schließt. Räume ohne Heizplan stehen
-in einer Zeile unter den Kacheln.
+Kachel aufgeht oder die Kachel schließt. Räume des Controllers ohne Heizplan
+werden nicht gezeigt.
+
+`extra_climates` ergänzt für jede aufgeführte Klima-Entität, die nicht vom
+Bosch-Controller geregelt wird, eine schlichte Kachel – etwa ein Thermostat
+eines anderen Herstellers, dessen Zeitplan im Gerät oder in dessen eigener App
+liegt. Die Kachel zeigt Ist- und Solltemperatur und die Betriebsart aus Home
+Assistant sowie einen Hinweis, dass der Zeitplan woanders liegt; Tippen öffnet
+den Detaildialog der Entität. Wochenbalken und Editor gibt es dort nicht. Eine
+nicht verfügbare Entität wird als solche angezeigt.
 
 Die Karte hat eine Raumauswahl, eine Karte genügt also für alle Räume. Sie
 eignet sich gut als einzige Karte einer Ansicht:

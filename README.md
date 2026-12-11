@@ -69,6 +69,11 @@ layout: overview  # optional: single (default) or overview
 room: hz_1        # optional, single: room selected at first
 title: Heating    # optional: default is "Heating schedules"
 min_tile_width: 360  # optional, overview: minimum tile width in px (240-1200)
+extra_climates:      # optional, overview: thermostats outside the controller
+  - climate.hobby_room
+  - entity: climate.attic
+    name: Attic                    # optional: default is the area, else the friendly name
+    note: Schedule in the router   # optional: replaces the default hint
 ```
 
 `layout: single` shows one room with a room picker. `layout: overview` shows
@@ -77,7 +82,14 @@ current and target temperature, next change, week bars); tiles flow into as
 many columns as fit. **Edit** opens the editor below the tile's week bars; the
 tile keeps its width. Only one tile is open at a time, and unsaved changes are
 confirmed before another tile opens or the tile closes.
-Rooms without schedules are listed in one line below the tiles.
+Rooms of the controller without heating schedules are not shown.
+
+`extra_climates` adds a plain tile for each listed climate entity that is not
+controlled by the Bosch controller, e.g. a thermostat of another brand whose
+schedule lives in the device or its own app. The tile shows current and target
+temperature and the mode from Home Assistant and a hint that the schedule is
+kept elsewhere; tapping it opens the entity's more-info dialog. It has no week
+bars and no editor. An unavailable entity is shown as such.
 
 The card has a room picker, so one card covers all rooms. It works well as the
 only card of a view:
