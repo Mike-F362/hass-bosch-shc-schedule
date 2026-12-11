@@ -14,13 +14,20 @@
  *
  * room = {room_id, name, active_schedule_id, has_free_slots,
  *         next_change: {time, temperature} | null,
- *         schedules: [{id, name, type, profiles: {MONDAY: [{time, temperature}], ...}}]}
+ *         schedules: [{id, name, type, profiles: {MONDAY: [{time, temperature}], ...}}],
+ *         current_temperature?, setpoint_temperature?}   (optional, shown if sent)
+ *
+ * Options:
+ *   layout: single (default) | overview  - one room with a picker, or all rooms as tiles
+ *   room: room_id                        - single: room selected at first
+ *   title: string                        - card title
+ *   min_tile_width: 240..1200            - overview: minimum tile width in px (default 360)
  */
 (() => {
   "use strict";
 
   const CARD_TYPE = "bosch-schedule-card";
-  const CARD_VERSION = "0.2.1";
+  const CARD_VERSION = "0.3.0";
   const DOCUMENTATION_URL = "https://github.com/Mike-F362/hass-bosch-shc-schedule";
 
   const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
@@ -36,7 +43,15 @@
   const TEMP_STEP = 0.5;
   const DEFAULT_TEMP = 20;
   const FLOAT_TOLERANCE = 1e-9;
-  const AXIS_LABEL_STEP_HOURS = 3;
+  const MINUTES_PER_HALF_HOUR = 30;
+  const MAJOR_TICK_HOURS = 6;
+  const OVERVIEW_TICK_MINUTES = MINUTES_PER_HALF_HOUR; // axis strokes of a closed tile
+  const EDITOR_TICK_MINUTES = RASTER_MINUTES; // axis strokes wherever schedules are edited
+  const LAYOUT_SINGLE = "single";
+  const LAYOUT_OVERVIEW = "overview";
+  const LAYOUTS = [LAYOUT_SINGLE, LAYOUT_OVERVIEW];
+  const DEFAULT_MIN_TILE_WIDTH = 360;
+  const MIN_TILE_WIDTH_RANGE = [240, 1200];
   const REFRESH_MIN_INTERVAL_MS = 10000;
   const SUCCESS_NOTICE_MS = 4000;
   const NBSP = " ";
@@ -105,6 +120,16 @@
       save_error: "Saving failed: {msg}. Your changes are kept – try again.",
       switch_confirm: "Discard the unsaved changes to “{schedule}”?",
       switch_yes: "Discard and switch",
+      close_yes: "Discard and close",
+      edit_room: "Edit",
+      edit_room_label: "Edit the schedules of {room}",
+      view_room: "Details",
+      view_room_label: "Show the schedules of {room}",
+      close_room: "Close",
+      close_room_label: "Close {room}",
+      current_temp: "Now",
+      setpoint_temp: "Target",
+      rooms_without_schedules: "Without heating schedule: {rooms}",
       no_data: "no data",
       err_empty: "The day has no switch points. Add one.",
       err_first: "The first switch point must be at 00:00.",
@@ -183,6 +208,16 @@
       save_error: "Speichern fehlgeschlagen: {msg}. Deine Änderungen bleiben erhalten – versuche es erneut.",
       switch_confirm: "Ungespeicherte Änderungen an „{schedule}“ verwerfen?",
       switch_yes: "Verwerfen und wechseln",
+      close_yes: "Verwerfen und schließen",
+      edit_room: "Bearbeiten",
+      edit_room_label: "Heizpläne von {room} bearbeiten",
+      view_room: "Details",
+      view_room_label: "Heizpläne von {room} anzeigen",
+      close_room: "Schließen",
+      close_room_label: "{room} schließen",
+      current_temp: "Ist",
+      setpoint_temp: "Soll",
+      rooms_without_schedules: "Ohne Heizplan: {rooms}",
       no_data: "keine Daten",
       err_empty: "Der Tag hat keine Schaltpunkte. Füge einen hinzu.",
       err_first: "Der erste Schaltpunkt muss auf 00:00 liegen.",
@@ -262,16 +297,53 @@
     return `<ul class="errors">${messages.map((message) => `<li>${escapeHtml(message)}</li>`).join("")}</ul>`;
   }
 
-  function renderAxis() {
-    let labels = "";
-    for (let hour = 0; hour <= HOURS_PER_DAY; hour += AXIS_LABEL_STEP_HOURS) {
-      const classes = ["lbl"];
-      if (hour % (2 * AXIS_LABEL_STEP_HOURS) !== 0) classes.push("minor");
-      if (hour === 0) classes.push("first");
-      if (hour === HOURS_PER_DAY) classes.push("last");
-      labels += `<span class="${classes.join(" ")}" style="left:${(hour / HOURS_PER_DAY) * 100}%">${hour}</span>`;
+  /** Weight of an axis stroke at `minutes`: major (every 6 h), hour, half or quarter. */
+  function tickLevel(minutes) {
+    if (minutes % (MAJOR_TICK_HOURS * MINUTES_PER_HOUR) === 0) return "major";
+    if (minutes % MINUTES_PER_HOUR === 0) return "hour";
+    if (minutes % MINUTES_PER_HALF_HOUR === 0) return "half";
+    return "quarter";
+  }
+
+  /**
+   * Strokes of the time axis from 0 to 24 h, every `stepMinutes` (a divisor
+   * of 60, e.g. 30 or 15). Returns [{minutes, percent, level}].
+   */
+  function axisTicks(stepMinutes) {
+    if (!Number.isInteger(stepMinutes) || stepMinutes <= 0 || MINUTES_PER_HOUR % stepMinutes !== 0) {
+      throw new RangeError(`tick step must divide 60 minutes, got ${stepMinutes}`);
     }
-    return `<div class="axis" aria-hidden="true">${labels}<div class="ticks"></div></div>`;
+    const ticks = [];
+    for (let minutes = 0; minutes <= MINUTES_PER_DAY; minutes += stepMinutes) {
+      ticks.push({ minutes, percent: (minutes / MINUTES_PER_DAY) * 100, level: tickLevel(minutes) });
+    }
+    return ticks;
+  }
+
+  /**
+   * Hour labels 0..24. Every hour gets a label; `odd` ones are only shown in
+   * wide containers (CSS), so narrow tiles are labelled every 2 h.
+   */
+  function axisLabels() {
+    return Array.from({ length: HOURS_PER_DAY + 1 }, (_, hour) => ({
+      hour,
+      percent: (hour / HOURS_PER_DAY) * 100,
+      odd: hour % 2 === 1,
+      edge: hour === 0 ? "first" : hour === HOURS_PER_DAY ? "last" : null,
+    }));
+  }
+
+  function renderAxis(tickMinutes) {
+    const labels = axisLabels()
+      .map(({ hour, percent, odd, edge }) => {
+        const classes = ["lbl", odd && "odd", edge].filter(Boolean).join(" ");
+        return `<span class="${classes}" style="left:${percent}%">${hour}</span>`;
+      })
+      .join("");
+    const ticks = axisTicks(tickMinutes)
+      .map(({ percent, level }) => `<span class="tk ${level}" style="left:${percent}%"></span>`)
+      .join("");
+    return `<div class="axis" aria-hidden="true">${labels}<span class="ticks">${ticks}</span></div>`;
   }
 
   function errorMessage(err) {
@@ -399,6 +471,47 @@
       profiles: normalizeProfiles(draft.profiles),
       expected_profiles: normalizeProfiles(draft.baseline),
     };
+  }
+
+  /**
+   * Split rooms for the overview: rooms with schedules become tiles, the
+   * others are only named in one line (an empty tile would stretch its grid
+   * row to the height of its neighbours and show nothing).
+   */
+  function splitOverviewRooms(rooms) {
+    const tiles = [];
+    const withoutSchedules = [];
+    for (const room of rooms || []) {
+      if (room && Array.isArray(room.schedules) && room.schedules.length) tiles.push(room);
+      else if (room) withoutSchedules.push(room);
+    }
+    return { tiles, withoutSchedules };
+  }
+
+  /** Schedule a closed tile shows: the active one, else the first. */
+  function shownSchedule(room) {
+    const schedules = (room && room.schedules) || [];
+    return schedules.find((schedule) => schedule.id === room.active_schedule_id) || schedules[0] || null;
+  }
+
+  /** Validate and copy the card configuration; throws with a readable message. */
+  function validateConfig(config) {
+    if (!config || typeof config !== "object") throw new Error("Invalid configuration");
+    if (config.room !== undefined && typeof config.room !== "string") {
+      throw new Error("'room' must be a room_id string, e.g. hz_1");
+    }
+    if (config.title !== undefined && typeof config.title !== "string") {
+      throw new Error("'title' must be a string");
+    }
+    if (config.layout !== undefined && !LAYOUTS.includes(config.layout)) {
+      throw new Error(`'layout' must be one of: ${LAYOUTS.join(", ")}`);
+    }
+    const [minWidth, maxWidth] = MIN_TILE_WIDTH_RANGE;
+    const tileWidth = config.min_tile_width;
+    if (tileWidth !== undefined && (!Number.isInteger(tileWidth) || tileWidth < minWidth || tileWidth > maxWidth)) {
+      throw new Error(`'min_tile_width' must be a whole number of pixels from ${minWidth} to ${maxWidth}`);
+    }
+    return { ...config };
   }
 
   function clonePoints(points) {
@@ -590,7 +703,7 @@
     .status .spacer { flex: 1; }
     .info { margin-top: 6px; font-size: 0.9em; color: var(--secondary-text-color, #727272); line-height: 1.5; }
     .info strong { color: var(--primary-text-color); font-weight: 500; font-variant-numeric: tabular-nums; }
-    .info .sep { margin: 0 6px; }
+    .info .sep { margin: 0 2px; }
     .bar-msg {
       margin-top: 8px; padding: 8px 10px; border-radius: 8px; font-size: 0.9em; line-height: 1.4;
       background: var(--secondary-background-color, rgba(127,127,127,0.1));
@@ -603,17 +716,24 @@
     .bar-msg.success { border-left: 4px solid var(--success-color, #43a047); }
     .bar-msg.info { border-left: 4px solid var(--info-color, var(--primary-color, #03a9f4)); }
     .week { margin-top: 12px; }
-    .axis { position: relative; height: 18px; margin-left: 30px; font-size: 0.72em; color: var(--secondary-text-color, #727272); }
-    .axis .lbl { position: absolute; bottom: 4px; transform: translateX(-50%); white-space: nowrap; }
+    .axis {
+      position: relative; height: 22px; margin-left: 30px; font-size: 0.72em;
+      color: var(--secondary-text-color, #727272); font-variant-numeric: tabular-nums;
+    }
+    .axis .lbl { position: absolute; bottom: 8px; transform: translateX(-50%); white-space: nowrap; }
     .axis .lbl.first { transform: none; }
     .axis .lbl.last { transform: translateX(-100%); }
-    .axis .ticks {
-      position: absolute; left: 0; right: 0; bottom: 0; height: 3px;
-      background-image: linear-gradient(to right, var(--divider-color, #ccc) 0 1px, transparent 1px);
-      background-size: calc(100% / 24) 100%; background-repeat: repeat-x;
+    .axis .lbl.odd { display: none; }
+    @container (min-width: 600px) { .axis .lbl.odd { display: block; } }
+    .axis .ticks { position: absolute; left: 0; right: 0; bottom: 0; height: 7px; }
+    .axis .tk {
+      position: absolute; bottom: 0; width: 1px; margin-left: -0.5px;
+      background: var(--secondary-text-color, #727272); opacity: 0.35;
     }
-    .axis .lbl.minor { display: none; }
-    @container (min-width: 520px) { .axis .lbl.minor { display: block; } }
+    .axis .tk.major { height: 7px; opacity: 0.85; }
+    .axis .tk.hour { height: 5px; opacity: 0.6; }
+    .axis .tk.half { height: 3px; }
+    .axis .tk.quarter { height: 2px; opacity: 0.25; }
     button.day-row {
       display: flex; align-items: center; gap: 6px; width: 100%; min-height: 0; padding: 3px 0;
       border: 0; border-radius: 6px; background: none; text-align: left; color: inherit;
@@ -632,21 +752,30 @@
     }
     .day-row.selected .bar { box-shadow: 0 0 0 2px var(--primary-color, #03a9f4); }
     .day-row.invalid .bar { box-shadow: 0 0 0 2px var(--error-color, #db4437); }
-    .seg {
-      position: absolute; top: 0; bottom: 0; container-type: inline-size;
-      display: flex; align-items: center; justify-content: center; overflow: hidden;
-      box-shadow: inset 1px 0 0 rgba(0,0,0,0.18);
-    }
+    .seg { position: absolute; top: 0; bottom: 0; box-shadow: inset 1px 0 0 rgba(0,0,0,0.18); }
     .seg:first-child { box-shadow: none; }
-    .seg span { font-size: 11px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; }
-    @container (max-width: 25px) { .seg span { display: none; } }
-    .bar .hours {
-      position: absolute; left: 0; right: 0; bottom: 0; height: 5px;
-      background-image: linear-gradient(to right, rgba(0,0,0,0.28) 0 1px, transparent 1px);
-      background-size: calc(100% / 24) 100%; background-repeat: repeat-x;
+    /* Labels sit in their own layer above the guide lines and carry the
+       segment color, so a line never cuts through the digits. */
+    .seg-label {
+      position: absolute; top: 0; bottom: 0; z-index: 2; container-type: inline-size;
+      display: flex; align-items: center; justify-content: center; overflow: hidden;
+    }
+    .seg-label span {
+      padding: 0 2px; border-radius: 3px;
+      font-size: 11px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums;
+    }
+    @container (max-width: 25px) { .seg-label span { display: none; } }
+    /* Guide lines through every day bar: each hour, stronger every 6 h. */
+    .bar .grid {
+      position: absolute; inset: 0; z-index: 1; pointer-events: none;
+      background-image:
+        linear-gradient(to right, rgba(0,0,0,0.38) 0 1px, transparent 1px),
+        linear-gradient(to right, rgba(0,0,0,0.13) 0 1px, transparent 1px);
+      background-size: calc(100% / 4) 100%, calc(100% / 24) 100%;
+      background-repeat: repeat-x;
     }
     .bar .now {
-      position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px;
+      position: absolute; top: 0; bottom: 0; z-index: 3; width: 2px; margin-left: -1px;
       background: var(--primary-text-color, #212121);
       box-shadow: 0 0 0 1px var(--card-background-color, #fff);
     }
@@ -712,6 +841,39 @@
     .footer .actions { display: flex; gap: 8px; }
     .footer .errors { margin-bottom: 8px; }
     .loading { padding: 16px 0; color: var(--secondary-text-color, #727272); }
+    /* Overview: the outer card steps back, every room is a tile of its own. */
+    ha-card.overview { background: none; border: 0; box-shadow: none; border-radius: 0; }
+    ha-card.overview > .card { padding: 0; }
+    .tiles {
+      display: grid; gap: var(--bsc-gap, 12px); margin-top: 8px;
+      grid-template-columns: repeat(auto-fill, minmax(min(var(--bsc-tile-min, 360px), 100%), 1fr));
+    }
+    .tile {
+      min-width: 0; padding: 12px; container-type: inline-size; box-sizing: border-box;
+      background: var(--ha-card-background, var(--card-background-color, #fff));
+      border-radius: var(--ha-card-border-radius, 12px);
+      border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--divider-color, #e0e0e0));
+      box-shadow: var(--ha-card-box-shadow, none);
+    }
+    .tile.expanded { grid-column: 1 / -1; border-color: var(--primary-color, #03a9f4); }
+    .tile-head { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+    .tile-title {
+      flex: 1; min-width: 0; margin: 0; font-size: 1.1em; font-weight: 500; line-height: 1.3;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .tile.expanded .tile-title { white-space: normal; overflow-wrap: anywhere; }
+    .tile-head button { flex: none; }
+    .tile .info { margin-top: 2px; }
+    .tile .info .item { white-space: nowrap; }
+    .tile .week { margin-top: 8px; }
+    .tile .footer {
+      margin: 12px -12px -12px; padding: 10px 12px 12px;
+      border-radius: 0 0 var(--ha-card-border-radius, 12px) var(--ha-card-border-radius, 12px);
+    }
+    .tile .pickers { grid-template-columns: minmax(0, 1fr); max-width: 420px; }
+    div.day-row { display: flex; align-items: center; gap: 6px; padding: 3px 0; cursor: pointer; }
+    div.day-row:hover .bar { filter: brightness(1.05); }
+    .without { margin-top: 12px; font-size: 0.85em; color: var(--secondary-text-color, #727272); }
     @container (max-width: 480px) {
       .point .until { display: none; }
     }
@@ -746,6 +908,8 @@
     "switch-yes"() { this._confirmSwitch(); },
     "switch-no"() { this._cancelSwitch(); },
     "reload"() { this._loadRooms(); },
+    "open-tile"(el) { this._requestOpenTile(el.dataset.room, el.dataset.day || null); },
+    "close-tile"() { this._requestCloseTile(); },
     "dismiss"() { this._dismissNotice(); },
   };
 
@@ -778,11 +942,14 @@
 
       this._roomId = null;
       this._scheduleId = null;
+      this._tileOpen = false; // overview: the tile of _roomId is open for editing
       this._draft = null; // {roomId, scheduleId, profiles} while editing
       this._editDay = null;
       this._copyTargets = new Set();
 
-      this._pendingSelect = null; // {roomId, scheduleId, source} waiting for "discard changes?"
+      // {roomId, scheduleId, source, open, day} waiting for "discard changes?";
+      // `open` (overview only) is the tile state after switching.
+      this._pendingSelect = null;
       this._confirmActivate = false;
       this._confirmDiscard = false;
       this._busy = null; // "save" | "activate" | null
@@ -815,17 +982,11 @@
     }
 
     setConfig(config) {
-      if (!config || typeof config !== "object") throw new Error("Invalid configuration");
-      if (config.room !== undefined && typeof config.room !== "string") {
-        throw new Error("'room' must be a room_id string, e.g. hz_1");
-      }
-      if (config.title !== undefined && typeof config.title !== "string") {
-        throw new Error("'title' must be a string");
-      }
-      const roomChanged = config.room !== this._config.room;
-      this._config = { ...config };
-      if (roomChanged && config.room && !this._isDirty() && this._findRoom(config.room)) {
-        this._applySelect(config.room, null);
+      const validated = validateConfig(config);
+      const roomChanged = validated.room !== this._config.room;
+      this._config = validated;
+      if (!this._isOverview() && roomChanged && validated.room && !this._isDirty() && this._findRoom(validated.room)) {
+        this._applySelect(validated.room, null);
       }
       this._scheduleRender();
     }
@@ -843,11 +1004,11 @@
     }
 
     getCardSize() {
-      return 8;
+      return this._isOverview() ? 16 : 8;
     }
 
     getGridOptions() {
-      return { columns: 12, min_columns: 6 };
+      return { columns: 12, min_columns: this._isOverview() ? 12 : 6 };
     }
 
     connectedCallback() {
@@ -860,6 +1021,10 @@
     disconnectedCallback() {
       document.removeEventListener("visibilitychange", this._onVisibilityChange);
       window.removeEventListener("beforeunload", this._onBeforeUnload);
+    }
+
+    _isOverview() {
+      return this._config.layout === LAYOUT_OVERVIEW;
     }
 
     // ---- user, language and formatting
@@ -981,6 +1146,7 @@
 
     _selectExistingRoom() {
       if (this._room()) return;
+      this._tileOpen = false;
       const rooms = this._rooms || [];
       const preferred = this._findRoom(this._config.room) || rooms[0] || null;
       this._roomId = preferred ? preferred.room_id : null;
@@ -1017,7 +1183,11 @@
       const pending = this._pendingSelect;
       if (!pending) return;
       this._applySelect(pending.roomId, pending.scheduleId);
-      this._pendingFocus = [pending.source];
+      if (pending.open === undefined) {
+        this._pendingFocus = [pending.source];
+        return;
+      }
+      this._setTileOpen(pending.open, pending.day);
     }
 
     _cancelSwitch() {
@@ -1036,6 +1206,47 @@
       this._confirmDiscard = false;
       this._clearNotice();
       this._ensureSelection();
+    }
+
+    // ---- overview tiles
+
+    /** Open the tile of `roomId` (optionally with `day`); asks first if there are unsaved changes. */
+    _requestOpenTile(roomId, day) {
+      if (this._busy || !this._findRoom(roomId)) return;
+      if (this._tileOpen && roomId === this._roomId) {
+        if (day) this._editDay = day;
+        return;
+      }
+      if (this._isDirty()) {
+        this._askBeforeLeaving({ roomId, scheduleId: null, source: `open-${roomId}`, open: true, day });
+        return;
+      }
+      this._applySelect(roomId, null);
+      this._setTileOpen(true, day);
+    }
+
+    /** Close the open tile; asks first if there are unsaved changes. */
+    _requestCloseTile() {
+      if (!this._tileOpen) return;
+      const target = { roomId: this._roomId, scheduleId: this._scheduleId, source: "close-tile", open: false };
+      if (this._isDirty()) {
+        this._askBeforeLeaving(target);
+        return;
+      }
+      this._applySelect(target.roomId, target.scheduleId);
+      this._setTileOpen(false);
+    }
+
+    _askBeforeLeaving(pending) {
+      this._pendingSelect = pending;
+      this._clearNotice();
+      this._pendingFocus = ["switch-yes"];
+    }
+
+    _setTileOpen(open, day = null) {
+      this._tileOpen = open;
+      this._editDay = open && day ? day : null;
+      this._pendingFocus = open ? [day ? `day-${day}` : "select-schedule", "close-tile"] : [`open-${this._roomId}`];
     }
 
     // ---- draft state
@@ -1352,6 +1563,7 @@
       const active = this.shadowRoot.activeElement;
       const keptFocus = active && active.dataset ? active.dataset.focus : null;
       this._renderedMinute = currentMinuteStamp();
+      this._haCard.classList.toggle("overview", this._isOverview());
       this._content.innerHTML = this._renderContent();
       // A requested focus move may scroll; keeping the current focus must not.
       if (!this._focusFirst(requestedFocus, false) && keptFocus) this._focusFirst([keptFocus], true);
@@ -1364,6 +1576,7 @@
       this.shadowRoot.innerHTML = `<style>${STYLES}</style><ha-card><div class="card"></div></ha-card><div
         class="sr-only" aria-live="polite" aria-atomic="true"></div>`;
       this._content = this.shadowRoot.querySelector(".card");
+      this._haCard = this.shadowRoot.querySelector("ha-card");
       this._liveRegion = this.shadowRoot.querySelector("[aria-live]");
     }
 
@@ -1391,11 +1604,102 @@
       const header = this._renderHeader();
       const loadState = this._renderLoadState();
       if (loadState !== null) return header + loadState;
+      if (this._isOverview()) return header + this._renderOverview();
+      return header + this._renderPickers() + this._renderSwitchConfirm() + this._renderInfo() + this._renderRoomBody();
+    }
+
+    _renderRoomBody() {
       const schedule = this._schedule();
-      const body = schedule
+      return schedule
         ? this._renderScheduleView(schedule)
         : renderMessage("info", escapeHtml(this._strings.no_schedules)) + this._renderNotice("top");
-      return header + this._renderPickers() + this._renderSwitchConfirm() + this._renderInfo() + body;
+    }
+
+    // ---- rendering: overview
+
+    _renderOverview() {
+      const strings = this._strings;
+      const { tiles, withoutSchedules } = splitOverviewRooms(this._rooms);
+      const openRoomId = this._tileOpen ? this._roomId : null;
+      const minWidth = this._config.min_tile_width || DEFAULT_MIN_TILE_WIDTH;
+      const notice = openRoomId ? "" : this._renderNotice("top");
+      const html = tiles
+        .map((room) => (room.room_id === openRoomId ? this._renderOpenTile(room) : this._renderClosedTile(room)))
+        .join("");
+      const names = withoutSchedules.map((room) => room.name || room.room_id).join(", ");
+      const without = names
+        ? `<div class="without">${escapeHtml(fillTemplate(strings.rooms_without_schedules, { rooms: names }))}</div>`
+        : "";
+      const empty = tiles.length ? "" : renderMessage("info", escapeHtml(strings.no_rooms));
+      return `${notice}${empty}<div class="tiles" style="--bsc-tile-min:${Number(minWidth)}px">${html}</div>${without}`;
+    }
+
+    _renderClosedTile(room) {
+      const strings = this._strings;
+      const name = room.name || room.room_id;
+      const titleId = `tile-title-${room.room_id}`;
+      const open = renderButton({
+        action: "open-tile",
+        focusKey: `open-${room.room_id}`,
+        labelHtml: `${decorativeIcon(this._isAdmin ? "✎" : "›")} ${escapeHtml(
+          this._isAdmin ? strings.edit_room : strings.view_room,
+        )}`,
+        ariaLabel: fillTemplate(this._isAdmin ? strings.edit_room_label : strings.view_room_label, { room: name }),
+        disabled: Boolean(this._busy),
+        data: { room: room.room_id },
+      });
+      const schedule = shownSchedule(room);
+      return `
+        <section class="tile" aria-labelledby="${escapeHtml(titleId)}">
+          <div class="tile-head">
+            <h3 class="tile-title" id="${escapeHtml(titleId)}" title="${escapeHtml(name)}">${escapeHtml(name)}</h3>
+            ${open}
+          </div>
+          ${this._renderInfo(room)}
+          ${this._renderTileWeek(room, schedule)}
+        </section>`;
+    }
+
+    _renderOpenTile(room) {
+      const strings = this._strings;
+      const name = room.name || room.room_id;
+      const titleId = `tile-title-${room.room_id}`;
+      const close = renderButton({
+        action: "close-tile",
+        labelHtml: `${decorativeIcon("×")} ${escapeHtml(strings.close_room)}`,
+        ariaLabel: fillTemplate(strings.close_room_label, { room: name }),
+        disabled: Boolean(this._busy),
+      });
+      return `
+        <section class="tile expanded" aria-labelledby="${escapeHtml(titleId)}">
+          <div class="tile-head">
+            <h3 class="tile-title" id="${escapeHtml(titleId)}">${escapeHtml(name)}</h3>
+            ${close}
+          </div>
+          ${this._renderSwitchConfirm()}
+          ${this._renderInfo(room)}
+          ${this._renderSchedulePicker()}
+          ${this._renderRoomBody()}
+        </section>`;
+    }
+
+    /** Read-only week of a closed tile; tapping a day opens the tile on that day. */
+    _renderTileWeek(room, schedule) {
+      const profiles = normalizeProfiles(schedule && schedule.profiles);
+      const now = nowInWeek();
+      const rows = DAYS.map((day, dayIndex) => {
+        const points = profiles[day];
+        const nowMinutes = dayIndex === now.dayIndex ? now.minutes : null;
+        const classes = ["day-row", nowMinutes !== null && "today"].filter(Boolean).join(" ");
+        // Pointer shortcut only; keyboard and screen readers use the tile's button.
+        return `
+          <div class="${classes}" data-action="open-tile" data-room="${escapeHtml(room.room_id)}" data-day="${day}">
+            <span class="day-label" aria-hidden="true">${escapeHtml(this._strings.days_short[dayIndex])}</span>
+            <span class="sr-only">${escapeHtml(this._daySummary(dayIndex, points, false))}</span>
+            <span class="bar" aria-hidden="true">${this._renderBar(points, nowMinutes)}</span>
+          </div>`;
+      });
+      return `<div class="week">${renderAxis(OVERVIEW_TICK_MINUTES)}${rows.join("")}</div>`;
     }
 
     _renderHeader() {
@@ -1430,25 +1734,33 @@
 
     _renderPickers() {
       const strings = this._strings;
-      const room = this._room();
       const disabled = this._busy ? " disabled" : "";
       const roomOptions = this._rooms
         .map((item) => this._renderOption(item.room_id, item.name || item.room_id, item.room_id === this._roomId))
-        .join("");
-      const scheduleOptions = ((room && room.schedules) || [])
-        .map((item) => this._renderOption(item.id, this._scheduleLabel(room, item), item.id === this._scheduleId))
         .join("");
       return `
         <div class="pickers">
           <label class="field"><span>${escapeHtml(strings.room)}</span>
             <select name="room" data-action="select-room" data-focus="select-room"${disabled}>${roomOptions}</select>
           </label>
-          <label class="field"><span>${escapeHtml(strings.schedule)}</span>
-            <select name="schedule" data-action="select-schedule" data-focus="select-schedule"${
-              disabled || (scheduleOptions ? "" : " disabled")
-            }>${scheduleOptions}</select>
-          </label>
+          ${this._renderScheduleField()}
         </div>`;
+    }
+
+    _renderSchedulePicker() {
+      return `<div class="pickers">${this._renderScheduleField()}</div>`;
+    }
+
+    _renderScheduleField() {
+      const room = this._room();
+      const scheduleOptions = ((room && room.schedules) || [])
+        .map((item) => this._renderOption(item.id, this._scheduleLabel(room, item), item.id === this._scheduleId))
+        .join("");
+      const disabled = this._busy || !scheduleOptions ? " disabled" : "";
+      return `
+        <label class="field"><span>${escapeHtml(this._strings.schedule)}</span>
+          <select name="schedule" data-action="select-schedule" data-focus="select-schedule"${disabled}>${scheduleOptions}</select>
+        </label>`;
     }
 
     _renderOption(value, label, selected) {
@@ -1467,25 +1779,29 @@
       if (!this._pendingSelect) return "";
       const strings = this._strings;
       const text = fillTemplate(strings.switch_confirm, { schedule: this._scheduleName(this._schedule()) });
+      const yesLabel = this._pendingSelect.open === false ? strings.close_yes : strings.switch_yes;
       const actions =
-        renderButton({ action: "switch-yes", className: "danger", labelHtml: escapeHtml(strings.switch_yes) }) +
+        renderButton({ action: "switch-yes", className: "danger", labelHtml: escapeHtml(yesLabel) }) +
         renderButton({ action: "switch-no", labelHtml: escapeHtml(strings.cancel) });
       return renderMessage("warn", escapeHtml(text), actions);
     }
 
-    _renderInfo() {
-      const room = this._room();
+    _renderInfo(room = this._room()) {
       if (!room) return "";
       const strings = this._strings;
       const active = (room.schedules || []).find((item) => item.id === room.active_schedule_id);
       const activeName = active ? this._scheduleName(active) : strings.no_active_schedule;
-      let html = `${escapeHtml(strings.active_schedule)}: <strong>${escapeHtml(activeName)}</strong>`;
+      const items = [[strings.active_schedule, activeName]];
+      // Optional fields: shown only when the backend sends them.
+      const current = parseTemperature(room.current_temperature);
+      const setpoint = parseTemperature(room.setpoint_temperature);
+      if (Number.isFinite(current)) items.push([strings.current_temp, `${this._formatTemp(current, 1)}${DEGREE}`]);
+      if (Number.isFinite(setpoint)) items.push([strings.setpoint_temp, `${this._formatTemp(setpoint, 1)}${DEGREE}`]);
       const nextChange = this._nextChangeText(room.next_change);
-      if (nextChange) {
-        html += `<span class="sep" aria-hidden="true">·</span>${escapeHtml(strings.next_change)}: <strong>${escapeHtml(
-          nextChange,
-        )}</strong>`;
-      }
+      if (nextChange) items.push([strings.next_change, nextChange]);
+      const html = items
+        .map(([label, value]) => `<span class="item">${escapeHtml(label)}: <strong>${escapeHtml(value)}</strong></span>`)
+        .join(` <span class="sep" aria-hidden="true">·</span> `); // spaces: line breaks between items
       return `<div class="info">${html}</div>`;
     }
 
@@ -1578,7 +1894,7 @@
         const editor = this._editDay === day ? this._renderEditor(day, dayIndex, profiles[day] || []) : "";
         return this._renderDayRow(day, dayIndex, profiles[day] || [], nowMinutes) + editor;
       });
-      return `<div class="week">${renderAxis()}${rows.join("")}</div>`;
+      return `<div class="week">${renderAxis(EDITOR_TICK_MINUTES)}${rows.join("")}</div>`;
     }
 
     _renderDayRow(day, dayIndex, points, nowMinutes) {
@@ -1606,8 +1922,10 @@
     _renderBar(points, nowMinutes) {
       const segments = toSegments(points);
       let html = segments.length ? "" : `<span class="empty">${escapeHtml(this._strings.no_data)}</span>`;
-      for (const segment of segments) html += this._renderSegment(segment);
-      html += `<span class="hours"></span>`;
+      const parts = segments.map((segment) => this._renderSegment(segment));
+      html += parts.map((part) => part.fill).join("");
+      html += `<span class="grid"></span>`;
+      html += parts.map((part) => part.label).join("");
       if (nowMinutes !== null) html += `<span class="now" style="left:${(nowMinutes / MINUTES_PER_DAY) * 100}%"></span>`;
       return html;
     }
@@ -1618,8 +1936,12 @@
       const width = ((segment.end - segment.start) / MINUTES_PER_DAY) * 100;
       const temp = this._formatTemp(segment.temperature);
       const tooltip = `${formatTime(segment.start)}–${formatTime(segment.end)} · ${temp}${DEGREE}`;
-      return `<span class="seg" style="left:${left}%;width:${width}%;background:${color.bg};color:${color.fg}"
-        title="${escapeHtml(tooltip)}"><span>${escapeHtml(temp)}</span></span>`;
+      const box = `left:${left}%;width:${width}%`;
+      return {
+        fill: `<span class="seg" style="${box};background:${color.bg}"></span>`,
+        label: `<span class="seg-label" style="${box}" title="${escapeHtml(tooltip)}"><span
+          style="background:${color.bg};color:${color.fg}">${escapeHtml(temp)}</span></span>`,
+      };
     }
 
     // ---- rendering: day editor
@@ -1852,6 +2174,12 @@
     findDayProblems,
     toSegments,
     periodEnd,
+    tickLevel,
+    axisTicks,
+    axisLabels,
+    splitOverviewRooms,
+    shownSchedule,
+    validateConfig,
     findInsertSlot,
     temperatureColor,
     contrastRatio,

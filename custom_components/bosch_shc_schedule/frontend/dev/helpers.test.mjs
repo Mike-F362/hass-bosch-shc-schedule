@@ -198,3 +198,80 @@ test("buildUpdateRequest sends the draft and the state it started from", () => {
   assert.deepEqual(request.expected_profiles.SATURDAY, day(["00:00", 18], ["11:30", 22]));
   assert.deepEqual(request.expected_profiles.MONDAY, []);
 });
+
+test("axisTicks marks every half hour with major strokes every 6 h", () => {
+  const ticks = plain(h.axisTicks(30));
+  assert.equal(ticks.length, 49);
+  assert.deepEqual(ticks[0], { minutes: 0, percent: 0, level: "major" });
+  assert.deepEqual(ticks[48], { minutes: 1440, percent: 100, level: "major" });
+  const levels = (level) => ticks.filter((t) => t.level === level).map((t) => t.minutes / 60);
+  assert.deepEqual(levels("major"), [0, 6, 12, 18, 24]);
+  assert.equal(levels("hour").length, 20);
+  assert.equal(levels("half").length, 24);
+  assert.deepEqual(levels("quarter"), []);
+});
+
+test("axisTicks with a 15-minute step adds quarter strokes", () => {
+  const ticks = plain(h.axisTicks(15));
+  assert.equal(ticks.length, 97);
+  assert.equal(ticks.filter((t) => t.level === "quarter").length, 48);
+  assert.equal(ticks[1].level, "quarter");
+  assert.equal(ticks[2].level, "half");
+  assert.equal(ticks[4].level, "hour");
+});
+
+test("axisTicks rejects steps that do not divide an hour", () => {
+  for (const bad of [0, -15, 7, 45, 90, 2.5, "30"]) assert.throws(() => h.axisTicks(bad), /tick step/, String(bad)); // sandbox errors fail instanceof
+});
+
+test("axisLabels labels every hour and flags the odd ones and the edges", () => {
+  const labels = plain(h.axisLabels());
+  assert.equal(labels.length, 25);
+  assert.deepEqual(
+    labels.filter((l) => !l.odd).map((l) => l.hour),
+    [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24],
+  );
+  assert.equal(labels[0].edge, "first");
+  assert.equal(labels[24].edge, "last");
+  assert.equal(labels[12].edge, null);
+  assert.equal(labels[12].percent, 50);
+});
+
+test("splitOverviewRooms keeps rooms with schedules as tiles, in order", () => {
+  const rooms = [
+    { room_id: "hz_1", schedules: [{ id: "a" }] },
+    { room_id: "hz_2", schedules: [] },
+    { room_id: "hz_3", schedules: [{ id: "b" }] },
+    { room_id: "hz_4" },
+  ];
+  const { tiles, withoutSchedules } = plain(h.splitOverviewRooms(rooms));
+  assert.deepEqual(tiles.map((r) => r.room_id), ["hz_1", "hz_3"]);
+  assert.deepEqual(withoutSchedules.map((r) => r.room_id), ["hz_2", "hz_4"]);
+  assert.deepEqual(plain(h.splitOverviewRooms(null)), { tiles: [], withoutSchedules: [] });
+});
+
+test("shownSchedule prefers the active schedule, else the first", () => {
+  const schedules = [{ id: "a" }, { id: "b" }];
+  assert.equal(h.shownSchedule({ active_schedule_id: "b", schedules }).id, "b");
+  assert.equal(h.shownSchedule({ active_schedule_id: null, schedules }).id, "a");
+  assert.equal(h.shownSchedule({ active_schedule_id: "gone", schedules }).id, "a");
+  assert.equal(h.shownSchedule({ schedules: [] }), null);
+});
+
+test("validateConfig accepts the layouts and a sane tile width", () => {
+  assert.deepEqual(plain(h.validateConfig({})), {});
+  assert.deepEqual(plain(h.validateConfig({ layout: "overview", min_tile_width: 400 })), {
+    layout: "overview",
+    min_tile_width: 400,
+  });
+  assert.equal(h.validateConfig({ layout: "single", room: "hz_1" }).room, "hz_1");
+});
+
+test("validateConfig rejects unknown layouts and odd tile widths", () => {
+  assert.throws(() => h.validateConfig(null), /Invalid configuration/);
+  assert.throws(() => h.validateConfig({ layout: "grid" }), /'layout'/);
+  for (const bad of [100, 2000, 360.5, "360"]) {
+    assert.throws(() => h.validateConfig({ min_tile_width: bad }), /'min_tile_width'/, String(bad));
+  }
+  assert.throws(() => h.validateConfig({ room: 1 }), /'room'/);
+});

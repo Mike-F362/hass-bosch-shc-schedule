@@ -8,6 +8,10 @@
     Standalone demo for bosch-schedule-card: a fake `hass` object with an
     in-memory websocket mock. Open this file directly in a browser; no Home
     Assistant needed. All room and schedule names are made up.
+
+    URL parameters (for screenshots): layout=single|overview, theme=dark,
+    lang=en, width=<px>, admin=0, open=<room_id>, day=<MONDAY..SUNDAY>,
+    dirty=1 (opens the day and changes one temperature).
   -->
   <style>
     body {
@@ -41,15 +45,20 @@
       color: var(--secondary-text-color); max-height: 200px; overflow: auto;
     }
     #wrap { max-width: 100%; }
+    @media (max-width: 480px) { body { padding: 8px; } }
   </style>
 </head>
 <body>
   <div class="controls">
+    <label>Layout <select id="layout">
+      <option value="overview">overview</option><option value="single">single</option>
+    </select></label>
     <label><input type="checkbox" id="admin" checked> Admin</label>
     <label><input type="checkbox" id="dark"> Dark</label>
     <label>Sprache <select id="lang"><option value="de">de</option><option value="en">en</option></select></label>
     <label>Breite <select id="width">
-      <option value="">voll</option><option value="360">360 px</option><option value="500">500 px</option>
+      <option value="">voll</option><option value="375">375 px</option><option value="500">500 px</option>
+      <option value="800">800 px</option>
     </select></label>
     <label><input type="checkbox" id="fail"> WS-Fehler simulieren</label>
     <label><input type="checkbox" id="slow"> langsam (1,5 s)</label>
@@ -71,43 +80,125 @@
       [p("00:00", 17), p("07:00", 21), p("09:00", 17), p("16:00", 21), p("22:00", 17)],
     );
 
+    const workday = (morning, evening, warm = 21, cool = 17) => week(
+      [p("00:00", cool), p(morning, warm), p("08:00", cool), p(evening, warm), p("22:00", cool)],
+      [p("00:00", cool), p("08:00", warm), p("22:30", cool)]);
+
     // Made-up rooms and schedules; no real names.
     const rooms = [
       {
-        room_id: "hz_1", name: "Atelier", active_schedule_id: "a1", has_free_slots: true,
+        room_id: "hz_1", name: "Studio", active_schedule_id: "a1", has_free_slots: true,
+        current_temperature: 20.4, setpoint_temperature: 20.5,
         next_change: { time: "17:00", temperature: 21.5 },
         schedules: [
-          { id: "a1", name: "Werktag", type: "CUSTOM", profiles: week(
+          { id: "a1", name: "Workday", type: "CUSTOM", profiles: week(
             [p("00:00", 17), p("05:45", 21), p("07:30", 18), p("12:00", 20.5), p("13:00", 18),
              p("17:00", 21.5), p("19:30", 22), p("21:15", 19), p("22:30", 16)],
             [p("00:00", 17), p("08:00", 21.5), p("23:00", 17)]) },
-          { id: "a2", name: "Urlaub", type: "CUSTOM", profiles: week([p("00:00", 15)], [p("00:00", 15)]) },
+          { id: "a2", name: "Holiday", type: "CUSTOM", profiles: week([p("00:00", 15)], [p("00:00", 15)]) },
           { id: "a3", name: "", type: "CUSTOM", profiles: week(
             [p("00:00", 18)], [p("00:00", 18), p("11:30", 22), p("13:15", 18)]) },
           { id: "a4", name: "System", type: "SYSTEM", profiles: system },
         ],
       },
       {
-        room_id: "hz_2", name: "Gästezimmer", active_schedule_id: "b2", has_free_slots: false,
-        next_change: null,
+        room_id: "hz_2", name: "Living room", active_schedule_id: "l1", has_free_slots: true,
+        current_temperature: 21.1, setpoint_temperature: 21,
+        next_change: { time: "22:00", temperature: 17 },
         schedules: [
-          { id: "b1", name: "Besuch", type: "CUSTOM", profiles: week(
-            [p("00:00", 18), p("07:00", 20), p("22:00", 18)], [p("00:00", 18), p("08:00", 20), p("23:00", 18)]) },
-          { id: "b2", name: "Leer", type: "CUSTOM", profiles: week([p("00:00", 5)], [p("00:00", 5)]) },
-          { id: "b3", name: "System", type: "SYSTEM", profiles: system },
+          { id: "l1", name: "Home office", type: "CUSTOM", profiles: workday("06:30", "16:00", 21) },
+          { id: "l2", name: "Away", type: "CUSTOM", profiles: week([p("00:00", 16)], [p("00:00", 16)]) },
+          { id: "l3", name: "System", type: "SYSTEM", profiles: system },
         ],
       },
       {
-        room_id: "hz_3", name: "Wintergarten mit sehr langem Namen", active_schedule_id: "c1", has_free_slots: true,
-        next_change: { time: new Date(Date.now() + 26 * 3600e3).toISOString(), temperature: 24 },
+        room_id: "hz_3", name: "Kitchen", active_schedule_id: "k1", has_free_slots: true,
+        current_temperature: 19.6, setpoint_temperature: 19,
+        next_change: { time: "16:30", temperature: 20 },
         schedules: [
-          { id: "c1", name: "Pflanzen", type: "CUSTOM", profiles: week(
-            [p("00:00", 12), p("06:00", 16), p("10:00", 24), p("15:00", 30), p("16:00", 12)],
-            [p("00:00", 12), p("09:00", 16), p("18:00", 12)]) },
+          { id: "k1", name: "Cooking", type: "CUSTOM", profiles: week(
+            [p("00:00", 16), p("06:15", 19), p("08:30", 17), p("11:30", 19.5), p("13:00", 17),
+             p("16:30", 20), p("20:00", 17)],
+            [p("00:00", 16), p("08:30", 19.5), p("21:00", 16)]) },
+          { id: "k2", name: "System", type: "SYSTEM", profiles: system },
+        ],
+      },
+      {
+        room_id: "hz_4", name: "Bath", active_schedule_id: "t1", has_free_slots: true,
+        current_temperature: 22.8, setpoint_temperature: 23,
+        next_change: { time: "08:00", temperature: 18 },
+        schedules: [
+          { id: "t1", name: "Morning and evening", type: "CUSTOM", profiles: week(
+            [p("00:00", 18), p("05:30", 23), p("08:00", 18), p("19:00", 23), p("21:30", 18)],
+            [p("00:00", 18), p("07:30", 23), p("10:00", 20), p("19:00", 23), p("22:00", 18)]) },
+          { id: "t2", name: "System", type: "SYSTEM", profiles: system },
+        ],
+      },
+      {
+        room_id: "hz_5", name: "Bedroom", active_schedule_id: "s1", has_free_slots: true,
+        setpoint_temperature: 16,
+        next_change: { time: "21:00", temperature: 18 },
+        schedules: [
+          { id: "s1", name: "Cool nights", type: "CUSTOM", profiles: week(
+            [p("00:00", 16), p("06:00", 18), p("07:00", 16), p("21:00", 18), p("22:30", 16)],
+            [p("00:00", 16), p("08:00", 18), p("09:30", 16), p("21:30", 18), p("23:00", 16)]) },
+          { id: "s2", name: "System", type: "SYSTEM", profiles: system },
+        ],
+      },
+      {
+        room_id: "hz_6", name: "Kids' room", active_schedule_id: "c1", has_free_slots: true,
+        current_temperature: 20.9, setpoint_temperature: 21,
+        next_change: { time: "19:30", temperature: 18.5 },
+        schedules: [
+          { id: "c1", name: "School days", type: "CUSTOM", profiles: workday("06:45", "13:30", 21, 18.5) },
           { id: "c2", name: "System", type: "SYSTEM", profiles: system },
         ],
       },
-      { room_id: "hz_4", name: "Kammer ohne Pläne", active_schedule_id: null, has_free_slots: true,
+      {
+        room_id: "hz_7", name: "Office", active_schedule_id: "o2", has_free_slots: true,
+        current_temperature: 19.2, setpoint_temperature: 17,
+        next_change: { time: "07:30", temperature: 21 },
+        schedules: [
+          { id: "o1", name: "Office days", type: "CUSTOM", profiles: week(
+            [p("00:00", 17), p("07:30", 21), p("12:15", 19.5), p("13:00", 21), p("17:45", 17)],
+            [p("00:00", 17)]) },
+          { id: "o2", name: "System", type: "SYSTEM", profiles: system },
+        ],
+      },
+      {
+        room_id: "hz_8", name: "Guest room", active_schedule_id: "g2", has_free_slots: false,
+        next_change: null,
+        schedules: [
+          { id: "g1", name: "Visitors", type: "CUSTOM", profiles: week(
+            [p("00:00", 18), p("07:00", 20), p("22:00", 18)], [p("00:00", 18), p("08:00", 20), p("23:00", 18)]) },
+          { id: "g2", name: "Empty", type: "CUSTOM", profiles: week([p("00:00", 5)], [p("00:00", 5)]) },
+          { id: "g3", name: "System", type: "SYSTEM", profiles: system },
+        ],
+      },
+      {
+        room_id: "hz_9", name: "Hallway", active_schedule_id: "h1", has_free_slots: true,
+        current_temperature: 18.3,
+        next_change: { time: "06:00", temperature: 19 },
+        schedules: [
+          { id: "h1", name: "Frost guard plus", type: "CUSTOM", profiles: week(
+            [p("00:00", 15), p("06:00", 19), p("09:00", 15), p("17:00", 19), p("21:00", 15)],
+            [p("00:00", 15), p("08:00", 19), p("21:00", 15)]) },
+        ],
+      },
+      {
+        room_id: "hz_10", name: "Conservatory with a very long name for testing", active_schedule_id: "w1",
+        has_free_slots: true, setpoint_temperature: 12,
+        next_change: { time: new Date(Date.now() + 26 * 3600e3).toISOString(), temperature: 24 },
+        schedules: [
+          { id: "w1", name: "Plants", type: "CUSTOM", profiles: week(
+            [p("00:00", 12), p("06:00", 16), p("10:00", 24), p("15:00", 30), p("16:00", 12)],
+            [p("00:00", 12), p("09:00", 16), p("18:00", 12)]) },
+          { id: "w2", name: "System", type: "SYSTEM", profiles: system },
+        ],
+      },
+      { room_id: "hz_11", name: "Storage room", active_schedule_id: null, has_free_slots: true,
+        next_change: null, schedules: [] },
+      { room_id: "hz_12", name: "Garage", active_schedule_id: null, has_free_slots: true,
         next_change: null, schedules: [] },
     ];
 
@@ -169,10 +260,12 @@
 
     let hass;
     const card = document.getElementById("card");
+    const params = new URLSearchParams(location.search);
+    const byId = (id) => document.getElementById(id);
     function pushHass() {
-      const lang = document.getElementById("lang").value;
+      const lang = byId("lang").value;
       hass = {
-        user: { name: "Demo", is_admin: document.getElementById("admin").checked },
+        user: { name: "Demo", is_admin: byId("admin").checked },
         language: lang,
         locale: { language: lang, number_format: "language", time_format: "language" },
         states: {},
@@ -180,22 +273,65 @@
       };
       card.hass = hass;
     }
+    function applyConfig() {
+      card.setConfig({ layout: byId("layout").value, room: "hz_1" });
+    }
+    function applyTheme() {
+      document.documentElement.className = byId("dark").checked ? "dark" : "light";
+    }
+    function applyWidth() {
+      byId("wrap").style.maxWidth = byId("width").value ? `${byId("width").value}px` : "100%";
+    }
 
-    card.setConfig({ room: "hz_1" });
+    // URL parameters preset the controls (handy for screenshots).
+    byId("layout").value = params.get("layout") === "single" ? "single" : "overview";
+    byId("dark").checked = params.get("theme") === "dark";
+    byId("admin").checked = params.get("admin") !== "0";
+    if (params.get("lang") === "en") byId("lang").value = "en";
+    if (params.has("width")) {
+      const width = params.get("width");
+      if (![...byId("width").options].some((o) => o.value === width)) byId("width").add(new Option(`${width} px`, width));
+      byId("width").value = width;
+    }
+    applyTheme();
+    applyWidth();
+    applyConfig();
     pushHass();
 
-    document.getElementById("admin").addEventListener("change", pushHass);
-    document.getElementById("lang").addEventListener("change", pushHass);
-    document.getElementById("dark").addEventListener("change", (ev) => {
-      document.documentElement.className = ev.target.checked ? "dark" : "light";
-    });
-    document.getElementById("width").addEventListener("change", (ev) => {
-      document.getElementById("wrap").style.maxWidth = ev.target.value ? `${ev.target.value}px` : "100%";
-    });
-    // Simulates a change made in the Bosch app: Atelier Monday 00:00 -> 16 °C.
-    document.getElementById("external").addEventListener("click", () => {
+    /** Click inside the card's shadow DOM once the element is there (demo automation only). */
+    async function clickInCard(selector) {
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const el = card.shadowRoot && card.shadowRoot.querySelector(selector);
+        if (el) {
+          el.click();
+          return el;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return null;
+    }
+    (async () => {
+      const room = params.get("open");
+      const dayParam = params.get("day");
+      if (room) {
+        const dayPart = dayParam ? `[data-day="${CSS.escape(dayParam)}"]` : ":not([data-day])";
+        await clickInCard(`[data-action="open-tile"][data-room="${CSS.escape(room)}"]${dayPart}`);
+      }
+      if (params.get("dirty") === "1") {
+        if (!dayParam) await clickInCard('button.day-row[data-day="MONDAY"]');
+        await clickInCard('[data-action="temp-inc"][data-index="1"]');
+      }
+    })();
+
+    byId("layout").addEventListener("change", applyConfig);
+    byId("admin").addEventListener("change", pushHass);
+    byId("lang").addEventListener("change", pushHass);
+    byId("dark").addEventListener("change", applyTheme);
+    byId("width").addEventListener("change", applyWidth);
+    // Simulates a change made in the Bosch app: Studio Monday 00:00 -> 16 °C.
+    byId("external").addEventListener("click", () => {
       rooms[0].schedules[0].profiles.MONDAY[0].temperature = 16;
-      log("external change: Atelier/Werktag MONDAY[0] = 16");
+      log("external change: Studio/Workday MONDAY[0] = 16");
     });
   </script>
 </body>

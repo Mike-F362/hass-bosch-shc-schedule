@@ -65,9 +65,18 @@ The integration serves the card itself; no dashboard resource has to be added.
 
 ```yaml
 type: custom:bosch-schedule-card
-room: hz_1        # optional: room selected at first
+layout: overview  # optional: single (default) or overview
+room: hz_1        # optional, single: room selected at first
 title: Heating    # optional: default is "Heating schedules"
+min_tile_width: 360  # optional, overview: minimum tile width in px (240-1200)
 ```
+
+`layout: single` shows one room with a room picker. `layout: overview` shows
+every room with heating schedules as a tile of its own (active plan, next
+change, week bars); tiles flow into as many columns as fit. **Edit** opens a
+tile across the full width with the editor; only one tile is open at a time, and
+unsaved changes are confirmed before another tile opens or the tile closes.
+Rooms without schedules are listed in one line below the tiles.
 
 The card has a room picker, so one card covers all rooms. It works well as the
 only card of a view:
@@ -78,6 +87,7 @@ path: heating-schedules
 type: panel
 cards:
   - type: custom:bosch-schedule-card
+    layout: overview
 ```
 
 Everyone can view the plans. Editing and activating needs an administrator.

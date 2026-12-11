@@ -67,9 +67,19 @@ nicht eingetragen werden.
 
 ```yaml
 type: custom:bosch-schedule-card
-room: hz_1          # optional: anfangs gewählter Raum
+layout: overview    # optional: single (Standard) oder overview
+room: hz_1          # optional, single: anfangs gewählter Raum
 title: Heizpläne    # optional: Standard ist "Heizpläne"
+min_tile_width: 360 # optional, overview: Mindestbreite einer Kachel in px (240–1200)
 ```
+
+`layout: single` zeigt einen Raum mit Raumauswahl. `layout: overview` zeigt
+jeden Raum mit Heizplänen als eigene Kachel (aktiver Plan, nächster Wechsel,
+Wochenbalken); die Kacheln verteilen sich auf so viele Spalten, wie Platz ist.
+**Bearbeiten** öffnet eine Kachel über die volle Breite mit dem Editor; offen ist
+immer nur eine Kachel, und ungespeicherte Änderungen werden bestätigt, bevor
+eine andere Kachel aufgeht oder die Kachel schließt. Räume ohne Heizplan stehen
+in einer Zeile unter den Kacheln.
 
 Die Karte hat eine Raumauswahl, eine Karte genügt also für alle Räume. Sie
 eignet sich gut als einzige Karte einer Ansicht:
@@ -80,6 +90,7 @@ path: heizplaene
 type: panel
 cards:
   - type: custom:bosch-schedule-card
+    layout: overview
 ```
 
 Ansehen darf jeder. Bearbeiten und Aktivieren erfordert Administratorrechte.

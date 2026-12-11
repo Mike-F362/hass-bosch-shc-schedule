@@ -4,6 +4,25 @@ All notable changes to this project are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Card option `layout: overview`: every room with heating schedules as a tile
+  in a grid (`min_tile_width`, default 360 px). **Edit** opens one tile across
+  the full width with the editor; unsaved changes are confirmed before another
+  tile opens or the open tile closes. Rooms without schedules are named in one
+  line instead of getting empty tiles. The single-room layout stays the default.
+- The card shows the current and target temperature of a room when the
+  websocket API sends `current_temperature` / `setpoint_temperature`. The
+  backend does not send them yet.
+
+### Changed
+
+- Finer time scale in the card: hour labels every 2 h, every hour in wide
+  views; strokes every half hour on the axis (every quarter hour where plans
+  are edited); guide lines through the day bars every hour, stronger every 6 h.
+
 ## [0.1.0] - 2026-12-10
 
 First version.
