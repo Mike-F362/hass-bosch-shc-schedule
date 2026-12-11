@@ -66,6 +66,10 @@ def climate_url(room_id: str, base: str = BASE) -> str:
     return f"{base}/devices/roomClimateControl_{room_id}/services/RoomClimateControl"
 
 
+def temperature_url(room_id: str, base: str = BASE) -> str:
+    return f"{base}/devices/roomClimateControl_{room_id}/services/TemperatureLevel"
+
+
 def update_url(room_id: str) -> str:
     return f"{BASE}/climate/schedule/roomClimateControl_{room_id}"
 
@@ -79,8 +83,8 @@ def activate_url(room_id: str, schedule_id: str) -> str:
 def mock_controller(aioclient_mock: AiohttpClientMocker, base: str = BASE) -> None:
     """Fake a controller with three rooms.
 
-    hz_1 has plans and climate state, hz_2 plans but no climate service
-    (HTTP 404), hz_3 no plans.
+    hz_1 has plans, climate state and a measured temperature, hz_2 plans but
+    no climate services (HTTP 404), hz_3 no plans.
     """
     aioclient_mock.get(f"{base}/public/information", json={"macAddress": CONTROLLER_ID})
     aioclient_mock.get(f"{base}/rooms", json=load_fixture("rooms.json"))
@@ -91,9 +95,13 @@ def mock_controller(aioclient_mock: AiohttpClientMocker, base: str = BASE) -> No
         climate_url("hz_1", base), json=load_fixture("climate_hz_1.json")
     )
     aioclient_mock.get(
+        temperature_url("hz_1", base), json=load_fixture("temperature_hz_1.json")
+    )
+    aioclient_mock.get(
         schedules_url("hz_2", base), json=load_fixture("schedules_hz_1.json")
     )
     aioclient_mock.get(climate_url("hz_2", base), status=404, json=NOT_FOUND_BODY)
+    aioclient_mock.get(temperature_url("hz_2", base), status=404, json=NOT_FOUND_BODY)
     aioclient_mock.get(
         schedules_url("hz_3", base), json=load_fixture("schedules_hz_3.json")
     )
@@ -151,7 +159,11 @@ def fake_controller(aioclient_mock: AiohttpClientMocker) -> dict[str, FakeRoom]:
     rooms = {room_id: FakeRoom(aioclient_mock, room_id) for room_id in ("hz_1", "hz_2")}
     aioclient_mock.get(f"{BASE}/rooms", json=load_fixture("rooms.json"))
     aioclient_mock.get(climate_url("hz_1"), json=load_fixture("climate_hz_1.json"))
+    aioclient_mock.get(
+        temperature_url("hz_1"), json=load_fixture("temperature_hz_1.json")
+    )
     aioclient_mock.get(climate_url("hz_2"), status=404, json=NOT_FOUND_BODY)
+    aioclient_mock.get(temperature_url("hz_2"), status=404, json=NOT_FOUND_BODY)
     return rooms
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 import logging
@@ -35,6 +36,7 @@ from .models import (
     RoomSchedules,
     Schedule,
     ScheduleReadOnlyError,
+    TemperatureLevel,
     validate_profiles,
 )
 
@@ -51,6 +53,8 @@ class RoomData:
     schedules: RoomSchedules
     climate: ClimateState | None
     """None if the room has no climate service (HTTP 404) or it failed."""
+    temperature: TemperatureLevel | None = None
+    """Measured temperature; None if the room has no such service (HTTP 404)."""
 
 
 type RoomDataById = dict[str, RoomData]
@@ -237,16 +241,25 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
         schedules = await self.client.get_room_schedules(room.id)
         if not schedules.schedules:
             return None
-        climate = await self._async_get_climate(room.id)
-        return RoomData(room=room, schedules=schedules, climate=climate)
+        climate = await _unless_not_found(self.client.get_climate_state, room.id)
+        temperature = await _unless_not_found(
+            self.client.get_temperature_level, room.id
+        )
+        return RoomData(
+            room=room, schedules=schedules, climate=climate, temperature=temperature
+        )
 
-    async def _async_get_climate(self, room_id: str) -> ClimateState | None:
-        try:
-            return await self.client.get_climate_state(room_id)
-        except BoschShcResponseError as err:
-            if _is_entity_not_found(err):
-                return None
-            raise
+
+async def _unless_not_found[T](
+    read: Callable[[str], Awaitable[T]], room_id: str
+) -> T | None:
+    """Read a service of the room; None if the room does not have it (HTTP 404)."""
+    try:
+        return await read(room_id)
+    except BoschShcResponseError as err:
+        if _is_entity_not_found(err):
+            return None
+        raise
 
 
 def _require_schedule(schedules: RoomSchedules, schedule_id: str) -> Schedule:

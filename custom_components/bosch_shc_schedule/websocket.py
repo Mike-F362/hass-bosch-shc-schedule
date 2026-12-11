@@ -10,7 +10,9 @@ never end up in the recorder. Contract (shared with ``frontend/``):
   (admin only)
 
 ``room`` is ``{room_id, name, active_schedule_id, has_free_slots,
-next_change, schedules}``; ``null`` if the room has no schedules any more.
+next_change, setpoint_temperature, current_temperature, schedules}``
+(temperatures ``null`` when unknown); ``null`` if the room has no schedules
+any more.
 Errors carry a ``code`` (see ``write_support``) and a readable ``message``.
 """
 
@@ -51,12 +53,19 @@ def room_to_ws(room_data: RoomData | None) -> dict[str, Any] | None:
     labels = schedules.labels
     climate = room_data.climate
     next_change = climate.next_change if climate is not None else None
+    temperature = room_data.temperature
     return {
         "room_id": room_data.room.id,
         "name": room_data.room.name,
         "active_schedule_id": schedules.active_schedule_id,
         "has_free_slots": schedules.has_free_slots,
         "next_change": next_change.to_ws() if next_change is not None else None,
+        "setpoint_temperature": (
+            climate.setpoint_temperature if climate is not None else None
+        ),
+        "current_temperature": (
+            temperature.temperature if temperature is not None else None
+        ),
         "schedules": [
             schedule.to_ws(labels[schedule.id]) for schedule in schedules.schedules
         ],

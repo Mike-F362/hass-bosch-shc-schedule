@@ -1,0 +1,10 @@
+{
+  "@type": "DeviceServiceData",
+  "id": "TemperatureLevel",
+  "deviceId": "roomClimateControl_hz_1",
+  "state": {
+    "@type": "temperatureLevelState",
+    "temperature": 20.7
+  },
+  "path": "/devices/roomClimateControl_hz_1/services/TemperatureLevel"
+}

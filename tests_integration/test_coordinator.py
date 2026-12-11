@@ -28,6 +28,7 @@ from .conftest import (
     load_fixture,
     requests_to,
     schedules_url,
+    temperature_url,
 )
 
 
@@ -66,6 +67,9 @@ async def test_failing_room_keeps_last_data_and_others_update(
     aioclient_mock.get(schedules_url("hz_1"), status=500, text="boom")
     aioclient_mock.get(schedules_url("hz_2"), json=changed)
     aioclient_mock.get(climate_url("hz_2"), json=load_fixture("climate_hz_1.json"))
+    aioclient_mock.get(
+        temperature_url("hz_2"), json=load_fixture("temperature_hz_1.json")
+    )
     aioclient_mock.get(schedules_url("hz_3"), json=load_fixture("schedules_hz_3.json"))
 
     await _next_update(hass, freezer)
@@ -118,10 +122,19 @@ async def test_room_that_gets_schedules_later_gets_entities(
     aioclient_mock.clear_requests()
     aioclient_mock.get(schedules_url("hz_1"), json=load_fixture("schedules_hz_1.json"))
     aioclient_mock.get(climate_url("hz_1"), json=load_fixture("climate_hz_1.json"))
+    aioclient_mock.get(
+        temperature_url("hz_1"), json=load_fixture("temperature_hz_1.json")
+    )
     aioclient_mock.get(schedules_url("hz_2"), json=load_fixture("schedules_hz_1.json"))
     aioclient_mock.get(climate_url("hz_2"), json=load_fixture("climate_hz_1.json"))
+    aioclient_mock.get(
+        temperature_url("hz_2"), json=load_fixture("temperature_hz_1.json")
+    )
     aioclient_mock.get(schedules_url("hz_3"), json=load_fixture("schedules_hz_1.json"))
     aioclient_mock.get(climate_url("hz_3"), json=load_fixture("climate_hz_1.json"))
+    aioclient_mock.get(
+        temperature_url("hz_3"), json=load_fixture("temperature_hz_1.json")
+    )
 
     await _next_update(hass, freezer)
 

@@ -546,6 +546,28 @@ class ClimateState:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class TemperatureLevel:
+    """State of the ``TemperatureLevel`` service of a room: the measured temperature."""
+
+    temperature: float | None
+
+    @classmethod
+    def from_api(cls, data: Any) -> TemperatureLevel:
+        """Parse the service response (``DeviceServiceData``) or its ``state``.
+
+        Seen 2026-12-11: ``{"@type": "temperatureLevelState", "temperature": 23.6}``,
+        the value the Bosch app shows as measured temperature of the room.
+        """
+        if not isinstance(data, Mapping):
+            raise ScheduleDataError("Temperature level is not an object")
+        state = data.get("state", data)
+        if not isinstance(state, Mapping):
+            raise ScheduleDataError("Temperature level is not an object")
+        temperature = state.get("temperature")
+        return cls(temperature=float(temperature) if _is_number(temperature) else None)
+
+
 def _parse_next_change(state: Mapping[str, Any]) -> NextChange | None:
     """Read ``nextChange``; fall back to the top-level change time.
 

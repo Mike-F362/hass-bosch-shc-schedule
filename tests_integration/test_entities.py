@@ -30,6 +30,7 @@ from .conftest import (
     mock_controller,
     requests_to,
     schedules_url,
+    temperature_url,
 )
 
 SELECT_HZ_1 = "select.hz_1_heating_schedule"
@@ -114,6 +115,9 @@ async def test_select_option_activates_and_rereads_the_room(
     aioclient_mock.put(activate_url("hz_1", VACATION_ID), status=202)
     aioclient_mock.get(schedules_url("hz_1"), json=after)
     aioclient_mock.get(climate_url("hz_1"), json=load_fixture("climate_hz_1.json"))
+    aioclient_mock.get(
+        temperature_url("hz_1"), json=load_fixture("temperature_hz_1.json")
+    )
 
     await hass.services.async_call(
         SELECT_DOMAIN,

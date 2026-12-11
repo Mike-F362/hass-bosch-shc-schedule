@@ -127,6 +127,25 @@ def test_get_climate_state_room_without_heating():
     assert "ENTITY_NOT_FOUND" in str(info.value)
 
 
+def test_get_temperature_level():
+    session = FakeSession()
+    session.queue(body=load_fixture("temperature_hz_1.json"))
+    level = _run(_client(session).get_temperature_level("hz_1"))
+    assert level.temperature == 20.7
+    assert session.calls[0].url == (
+        f"{BASE}/devices/roomClimateControl_hz_1/services/TemperatureLevel"
+    )
+
+
+def test_get_temperature_level_room_without_heating():
+    """Rooms without a thermostat answer 404 here as well (seen 2026-12-11)."""
+    session = FakeSession()
+    session.queue(status=404, body=NOT_FOUND)
+    with pytest.raises(BoschShcResponseError) as info:
+        _run(_client(session).get_temperature_level("hz_3"))
+    assert info.value.error_code == "ENTITY_NOT_FOUND"
+
+
 # --- writing ----------------------------------------------------------------
 
 
@@ -271,9 +290,15 @@ def test_activate_schedule():
     [
         lambda client, room_id: client.get_room_schedules(room_id),
         lambda client, room_id: client.get_climate_state(room_id),
+        lambda client, room_id: client.get_temperature_level(room_id),
         lambda client, room_id: client.activate_schedule(room_id, WORK),
     ],
-    ids=["get_room_schedules", "get_climate_state", "activate_schedule"],
+    ids=[
+        "get_room_schedules",
+        "get_climate_state",
+        "get_temperature_level",
+        "activate_schedule",
+    ],
 )
 def test_invalid_room_ids_never_reach_the_session(call, room_id):
     session = FakeSession()

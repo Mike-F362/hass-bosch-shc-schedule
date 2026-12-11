@@ -22,6 +22,7 @@ from custom_components.bosch_shc_schedule.models import (
     ScheduleReadOnlyError,
     ScheduleValidationError,
     SwitchPoint,
+    TemperatureLevel,
     minutes_to_time,
     profiles_from_ws,
     profiles_to_ws,
@@ -279,6 +280,31 @@ def test_climate_state_unusable_next_change_time_is_ignored(when):
 def test_climate_state_rejects_malformed(data):
     with pytest.raises(ScheduleDataError):
         ClimateState.from_api(data)
+
+
+def test_parse_temperature_level():
+    level = TemperatureLevel.from_api(load_fixture("temperature_hz_1.json"))
+    assert level.temperature == 20.7
+
+
+def test_parse_temperature_level_from_bare_state():
+    data = load_fixture("temperature_hz_1.json")["state"]
+    assert TemperatureLevel.from_api(data).temperature == 20.7
+
+
+@pytest.mark.parametrize(
+    "state", [{}, {"temperature": None}, {"temperature": "warm"}, {"temperature": True}]
+)
+def test_temperature_level_without_number_is_unknown(state):
+    assert TemperatureLevel.from_api({"state": state}).temperature is None
+
+
+@pytest.mark.parametrize(
+    "data", ["x", {"state": "x"}], ids=["not-an-object", "state-not-an-object"]
+)
+def test_temperature_level_rejects_malformed(data):
+    with pytest.raises(ScheduleDataError):
+        TemperatureLevel.from_api(data)
 
 
 # --- write payload --------------------------------------------------------

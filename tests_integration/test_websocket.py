@@ -86,12 +86,19 @@ async def test_rooms_in_the_shape_the_card_expects(
         "active_schedule_id",
         "has_free_slots",
         "next_change",
+        "setpoint_temperature",
+        "current_temperature",
         "schedules",
     }
     assert room["name"] == "Living Room"
     assert room["active_schedule_id"] == WORKDAY_ID
     assert set(room["next_change"]) == {"time", "temperature"}
     assert rooms["hz_2"]["next_change"] is None
+    assert room["setpoint_temperature"] == 21.5
+    assert room["current_temperature"] == 20.7
+    # hz_2 has no climate services (HTTP 404): temperatures unknown
+    assert rooms["hz_2"]["setpoint_temperature"] is None
+    assert rooms["hz_2"]["current_temperature"] is None
     schedule = next(s for s in room["schedules"] if s["id"] == UNNAMED_ID)
     assert {"id", "name", "type", "profiles"} <= set(schedule)
     assert list(schedule["profiles"]) == list(DAYS)

@@ -25,6 +25,7 @@ from .models import (
     RoomSchedules,
     Schedule,
     ScheduleDataError,
+    TemperatureLevel,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -248,6 +249,16 @@ class BoschShcScheduleClient:
         path = f"/devices/{_climate_device_id(room_id)}/services/RoomClimateControl"
         data = await self._request("GET", path)
         return self._parse(ClimateState.from_api, data)
+
+    async def get_temperature_level(self, room_id: str) -> TemperatureLevel:
+        """Return the measured temperature of a room (``TemperatureLevel``).
+
+        Like ``get_climate_state``, rooms without heating answer HTTP 404
+        ``ENTITY_NOT_FOUND`` (seen 2026-12-11), raised as BoschShcResponseError.
+        """
+        path = f"/devices/{_climate_device_id(room_id)}/services/TemperatureLevel"
+        data = await self._request("GET", path)
+        return self._parse(TemperatureLevel.from_api, data)
 
     async def update_schedule(
         self, room_id: str, schedule: Schedule, profiles: Profiles | None = None
