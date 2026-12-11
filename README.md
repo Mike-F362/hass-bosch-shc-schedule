@@ -72,10 +72,11 @@ min_tile_width: 360  # optional, overview: minimum tile width in px (240-1200)
 ```
 
 `layout: single` shows one room with a room picker. `layout: overview` shows
-every room with heating schedules as a tile of its own (active plan, next
-change, week bars); tiles flow into as many columns as fit. **Edit** opens a
-tile across the full width with the editor; only one tile is open at a time, and
-unsaved changes are confirmed before another tile opens or the tile closes.
+every room with heating schedules as a tile of its own (active plan,
+current and target temperature, next change, week bars); tiles flow into as
+many columns as fit. **Edit** opens the editor below the tile's week bars; the
+tile keeps its width. Only one tile is open at a time, and unsaved changes are
+confirmed before another tile opens or the tile closes.
 Rooms without schedules are listed in one line below the tiles.
 
 The card has a room picker, so one card covers all rooms. It works well as the

@@ -14,8 +14,8 @@
  *
  * room = {room_id, name, active_schedule_id, has_free_slots,
  *         next_change: {time, temperature} | null,
- *         schedules: [{id, name, type, profiles: {MONDAY: [{time, temperature}], ...}}],
- *         current_temperature?, setpoint_temperature?}   (optional, shown if sent)
+ *         setpoint_temperature: number | null, current_temperature: number | null,
+ *         schedules: [{id, name, type, profiles: {MONDAY: [{time, temperature}], ...}}]}
  *
  * Options:
  *   layout: single (default) | overview  - one room with a picker, or all rooms as tiles
@@ -27,7 +27,7 @@
   "use strict";
 
   const CARD_TYPE = "bosch-schedule-card";
-  const CARD_VERSION = "0.3.0";
+  const CARD_VERSION = "0.3.1";
   const DOCUMENTATION_URL = "https://github.com/Mike-F362/hass-bosch-shc-schedule";
 
   const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
@@ -65,7 +65,8 @@
       active: "active",
       badge_active: "Active",
       badge_inactive: "Inactive",
-      badge_system: "System",
+      badge_system: "Predefined",
+      predefined: "predefined",
       badge_read_only: "Read-only",
       active_schedule: "Active schedule",
       no_active_schedule: "none",
@@ -78,7 +79,7 @@
       no_rooms: "No rooms with heating schedules found.",
       no_schedules: "This room has no heating schedules.",
       read_only_user: "Read-only: only administrators can edit and activate schedules.",
-      read_only_system: "System schedule – read-only.",
+      read_only_system: "Predefined schedule – read-only.",
       activate: "Activate",
       activate_confirm: "Activate schedule “{schedule}” for {room} now?",
       activate_yes: "Yes, activate",
@@ -152,7 +153,8 @@
       active: "aktiv",
       badge_active: "Aktiv",
       badge_inactive: "Inaktiv",
-      badge_system: "System",
+      badge_system: "Vordefiniert",
+      predefined: "vordefiniert",
       badge_read_only: "Nur lesen",
       active_schedule: "Aktiver Plan",
       no_active_schedule: "keiner",
@@ -165,7 +167,7 @@
       no_rooms: "Keine Räume mit Heizplänen gefunden.",
       no_schedules: "Dieser Raum hat keine Heizpläne.",
       read_only_user: "Nur lesen: Nur Administratoren können Pläne bearbeiten und aktivieren.",
-      read_only_system: "Systemplan – nur lesen.",
+      read_only_system: "Vordefinierter Plan – nur lesen.",
       activate: "Aktivieren",
       activate_confirm: "Plan „{schedule}“ jetzt für {room} aktivieren?",
       activate_yes: "Ja, aktivieren",
@@ -844,8 +846,9 @@
     /* Overview: the outer card steps back, every room is a tile of its own. */
     ha-card.overview { background: none; border: 0; box-shadow: none; border-radius: 0; }
     ha-card.overview > .card { padding: 0; }
+    /* align-items: start - an open tile grows downward without stretching its row neighbours. */
     .tiles {
-      display: grid; gap: var(--bsc-gap, 12px); margin-top: 8px;
+      display: grid; gap: var(--bsc-gap, 12px); margin-top: 8px; align-items: start;
       grid-template-columns: repeat(auto-fill, minmax(min(var(--bsc-tile-min, 360px), 100%), 1fr));
     }
     .tile {
@@ -855,7 +858,7 @@
       border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--divider-color, #e0e0e0));
       box-shadow: var(--ha-card-box-shadow, none);
     }
-    .tile.expanded { grid-column: 1 / -1; border-color: var(--primary-color, #03a9f4); }
+    .tile.expanded { border-color: var(--primary-color, #03a9f4); box-shadow: 0 0 0 1px var(--primary-color, #03a9f4); }
     .tile-head { display: flex; align-items: center; gap: 8px; min-height: 36px; }
     .tile-title {
       flex: 1; min-width: 0; margin: 0; font-size: 1.1em; font-weight: 500; line-height: 1.3;
@@ -863,14 +866,14 @@
     }
     .tile.expanded .tile-title { white-space: normal; overflow-wrap: anywhere; }
     .tile-head button { flex: none; }
-    .tile .info { margin-top: 2px; }
+    .tile .info { margin-top: 2px; min-height: 3em; } /* two lines, keeps closed tiles level */
     .tile .info .item { white-space: nowrap; }
     .tile .week { margin-top: 8px; }
     .tile .footer {
       margin: 12px -12px -12px; padding: 10px 12px 12px;
       border-radius: 0 0 var(--ha-card-border-radius, 12px) var(--ha-card-border-radius, 12px);
     }
-    .tile .pickers { grid-template-columns: minmax(0, 1fr); max-width: 420px; }
+    .tile .pickers { grid-template-columns: minmax(0, 1fr); }
     div.day-row { display: flex; align-items: center; gap: 6px; padding: 3px 0; cursor: pointer; }
     div.day-row:hover .bar { filter: brightness(1.05); }
     .without { margin-top: 12px; font-size: 0.85em; color: var(--secondary-text-color, #727272); }
@@ -1134,8 +1137,10 @@
       return (room && (room.schedules || []).find((schedule) => schedule.id === this._scheduleId)) || null;
     }
 
+    /** Display name; the controller's SYSTEM plan is the app's "predefined" one. */
     _scheduleName(schedule) {
-      return schedule && schedule.name ? schedule.name : this._strings.unnamed;
+      const name = schedule && schedule.name ? schedule.name : this._strings.unnamed;
+      return schedule && schedule.type === SYSTEM_SCHEDULE_TYPE ? `${name} (${this._strings.predefined})` : name;
     }
 
     _ensureSelection() {
@@ -1771,7 +1776,6 @@
       const strings = this._strings;
       let label = this._scheduleName(schedule);
       if (room.active_schedule_id === schedule.id) label += ` — ${strings.active}`;
-      if (schedule.type === SYSTEM_SCHEDULE_TYPE && !/system/i.test(label)) label += ` (${strings.badge_system})`;
       return label;
     }
 

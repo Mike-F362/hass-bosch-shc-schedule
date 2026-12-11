@@ -75,10 +75,11 @@ min_tile_width: 360 # optional, overview: Mindestbreite einer Kachel in px (240�
 
 `layout: single` zeigt einen Raum mit Raumauswahl. `layout: overview` zeigt
 jeden Raum mit Heizplänen als eigene Kachel (aktiver Plan, nächster Wechsel,
-Wochenbalken); die Kacheln verteilen sich auf so viele Spalten, wie Platz ist.
-**Bearbeiten** öffnet eine Kachel über die volle Breite mit dem Editor; offen ist
-immer nur eine Kachel, und ungespeicherte Änderungen werden bestätigt, bevor
-eine andere Kachel aufgeht oder die Kachel schließt. Räume ohne Heizplan stehen
+Ist- und Solltemperatur, Wochenbalken); die Kacheln verteilen sich auf so
+viele Spalten, wie Platz ist. **Bearbeiten** öffnet den Editor unter den
+Wochenbalken der Kachel; die Kachel behält ihre Breite. Offen ist immer nur
+eine Kachel, und ungespeicherte Änderungen werden bestätigt, bevor eine andere
+Kachel aufgeht oder die Kachel schließt. Räume ohne Heizplan stehen
 in einer Zeile unter den Kacheln.
 
 Die Karte hat eine Raumauswahl, eine Karte genügt also für alle Räume. Sie
