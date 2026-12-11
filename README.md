@@ -83,6 +83,9 @@ many columns as fit. **Edit** opens the editor below the tile's week bars; the
 tile keeps its width. Only one tile is open at a time, and unsaved changes are
 confirmed before another tile opens or the tile closes.
 Rooms of the controller without heating schedules are not shown.
+A thermometer button in a room's tile opens the more-info dialog of the room's
+thermostat (the climate entity of the `bosch_shc` integration), so its target
+temperature and mode can be changed right there.
 
 `extra_climates` adds a plain tile for each listed climate entity that is not
 controlled by the Bosch controller, e.g. a thermostat of another brand whose

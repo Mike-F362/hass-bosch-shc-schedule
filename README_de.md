@@ -85,7 +85,9 @@ viele Spalten, wie Platz ist. **Bearbeiten** öffnet den Editor unter den
 Wochenbalken der Kachel; die Kachel behält ihre Breite. Offen ist immer nur
 eine Kachel, und ungespeicherte Änderungen werden bestätigt, bevor eine andere
 Kachel aufgeht oder die Kachel schließt. Räume des Controllers ohne Heizplan
-werden nicht gezeigt.
+werden nicht gezeigt. Ein Thermometer-Knopf in der Kachel eines Raums öffnet
+den Detaildialog seines Thermostats (die Klima-Entität der Integration
+`bosch_shc`); dort lassen sich Solltemperatur und Betriebsart direkt ändern.
 
 `extra_climates` ergänzt für jede aufgeführte Klima-Entität, die nicht vom
 Bosch-Controller geregelt wird, eine schlichte Kachel – etwa ein Thermostat

@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import (
@@ -88,6 +90,7 @@ async def test_rooms_in_the_shape_the_card_expects(
         "next_change",
         "setpoint_temperature",
         "current_temperature",
+        "climate_entity_id",
         "schedules",
     }
     assert room["name"] == "Living Room"
@@ -99,10 +102,59 @@ async def test_rooms_in_the_shape_the_card_expects(
     # hz_2 has no climate services (HTTP 404): temperatures unknown
     assert rooms["hz_2"]["setpoint_temperature"] is None
     assert rooms["hz_2"]["current_temperature"] is None
+    # no bosch_shc device registered in this test: no thermostat to link
+    assert room["climate_entity_id"] is None
     schedule = next(s for s in room["schedules"] if s["id"] == UNNAMED_ID)
     assert {"id", "name", "type", "profiles"} <= set(schedule)
     assert list(schedule["profiles"]) == list(DAYS)
     assert set(schedule["profiles"]["MONDAY"][0]) == {"time", "temperature"}
+
+
+async def test_rooms_link_the_bosch_shc_thermostat(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, ws_user: Any
+) -> None:
+    bosch_entry = MockConfigEntry(domain="bosch_shc")
+    bosch_entry.add_to_hass(hass)
+    devices = dr.async_get(hass)
+    entities = er.async_get(hass)
+    room_device = devices.async_get_or_create(
+        config_entry_id=bosch_entry.entry_id,
+        identifiers={("bosch_shc", "roomClimateControl_hz_1")},
+    )
+    entities.async_get_or_create(
+        "sensor",
+        "bosch_shc",
+        "hz_1_humidity",
+        config_entry=bosch_entry,
+        device_id=room_device.id,
+    )
+    climate = entities.async_get_or_create(
+        "climate",
+        "bosch_shc",
+        "hz_1_climate",
+        suggested_object_id="first_floor",
+        config_entry=bosch_entry,
+        device_id=room_device.id,
+    )
+    other_device = devices.async_get_or_create(
+        config_entry_id=bosch_entry.entry_id,
+        identifiers={("bosch_shc", "roomClimateControl_hz_2")},
+    )
+    entities.async_get_or_create(
+        "climate",
+        "bosch_shc",
+        "hz_2_climate",
+        config_entry=bosch_entry,
+        device_id=other_device.id,
+        disabled_by=er.RegistryEntryDisabler.USER,
+    )
+
+    response = await _call(ws_user, "rooms")
+
+    rooms = {room["room_id"]: room for room in response["result"]}
+    assert rooms["hz_1"]["climate_entity_id"] == climate.entity_id
+    # a disabled climate entity is not offered
+    assert rooms["hz_2"]["climate_entity_id"] is None
 
 
 async def test_rooms_while_not_loaded(

@@ -8,6 +8,9 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A thermometer button in each room tile opens the more-info dialog of the
+  room's `bosch_shc` thermostat. The `rooms` websocket answer carries the new
+  field `climate_entity_id` (`null` without an enabled climate entity).
 - Card option `layout: overview`: every room with heating schedules as a tile
   in a grid (`min_tile_width`, default 360 px). **Edit** opens the editor below
   the tile's week bars; the tile keeps its width and only grows downward.

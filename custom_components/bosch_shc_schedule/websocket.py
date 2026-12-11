@@ -10,9 +10,10 @@ never end up in the recorder. Contract (shared with ``frontend/``):
   (admin only)
 
 ``room`` is ``{room_id, name, active_schedule_id, has_free_slots,
-next_change, setpoint_temperature, current_temperature, schedules}``
-(temperatures ``null`` when unknown); ``null`` if the room has no schedules
-any more.
+next_change, setpoint_temperature, current_temperature, climate_entity_id,
+schedules}`` (temperatures ``null`` when unknown; ``climate_entity_id`` is the
+room's thermostat entity from ``bosch_shc``, ``null`` if there is none);
+``null`` if the room has no schedules any more.
 Errors carry a ``code`` (see ``write_support``) and a readable ``message``.
 """
 
@@ -23,10 +24,12 @@ from typing import Any
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 import voluptuous as vol
 
 from .changes import profiles_from_ws_unchecked, replace_profiles
-from .const import DOMAIN
+from .const import BOSCH_SHC_DOMAIN, DOMAIN
 from .coordinator import RoomData
 from .models import profiles_from_ws
 from .write_support import coordinator_for_room, loaded_coordinators, translated_errors
@@ -45,7 +48,27 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_activate)
 
 
-def room_to_ws(room_data: RoomData | None) -> dict[str, Any] | None:
+def room_climate_entity_id(hass: HomeAssistant, room_id: str) -> str | None:
+    """Return the climate entity bosch_shc created for a room, if any.
+
+    bosch_shc registers one device per room, identified by the controller's
+    ``roomClimateControl_<room_id>``; its enabled climate entity is the room's
+    thermostat.
+    """
+    device = dr.async_get(hass).async_get_device(
+        identifiers={(BOSCH_SHC_DOMAIN, f"roomClimateControl_{room_id}")}
+    )
+    if device is None:
+        return None
+    for entry in er.async_entries_for_device(er.async_get(hass), device.id):
+        if entry.domain == "climate" and entry.disabled_by is None:
+            return entry.entity_id
+    return None
+
+
+def room_to_ws(
+    room_data: RoomData | None, climate_entity_id: str | None = None
+) -> dict[str, Any] | None:
     """Return a room in the shape the card expects."""
     if room_data is None:
         return None
@@ -66,6 +89,7 @@ def room_to_ws(room_data: RoomData | None) -> dict[str, Any] | None:
         "current_temperature": (
             temperature.temperature if temperature is not None else None
         ),
+        "climate_entity_id": climate_entity_id,
         "schedules": [
             schedule.to_ws(labels[schedule.id]) for schedule in schedules.schedules
         ],
@@ -88,7 +112,7 @@ def ws_rooms(
     connection.send_result(
         msg["id"],
         [
-            room_to_ws(room_data)
+            room_to_ws(room_data, room_climate_entity_id(hass, room_data.room.id))
             for coordinator in coordinators
             for room_data in coordinator.data.values()
         ],
@@ -133,7 +157,10 @@ async def ws_update(
     except HomeAssistantError as err:
         _send_error(connection, msg, err)
         return
-    connection.send_result(msg["id"], room_to_ws(room_data))
+    connection.send_result(
+        msg["id"],
+        room_to_ws(room_data, room_climate_entity_id(hass, msg[ATTR_ROOM_ID])),
+    )
 
 
 @websocket_api.require_admin
@@ -160,7 +187,10 @@ async def ws_activate(
     except HomeAssistantError as err:
         _send_error(connection, msg, err)
         return
-    connection.send_result(msg["id"], room_to_ws(room_data))
+    connection.send_result(
+        msg["id"],
+        room_to_ws(room_data, room_climate_entity_id(hass, msg[ATTR_ROOM_ID])),
+    )
 
 
 def _send_error(

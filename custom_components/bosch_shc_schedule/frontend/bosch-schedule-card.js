@@ -15,6 +15,7 @@
  * room = {room_id, name, active_schedule_id, has_free_slots,
  *         next_change: {time, temperature} | null,
  *         setpoint_temperature: number | null, current_temperature: number | null,
+ *         climate_entity_id: string | null,
  *         schedules: [{id, name, type, profiles: {MONDAY: [{time, temperature}], ...}}]}
  *
  * Options:
@@ -30,7 +31,7 @@
   "use strict";
 
   const CARD_TYPE = "bosch-schedule-card";
-  const CARD_VERSION = "0.4.0";
+  const CARD_VERSION = "0.5.0";
   const DOCUMENTATION_URL = "https://github.com/Mike-F362/hass-bosch-shc-schedule";
 
   const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
@@ -137,6 +138,7 @@
       setpoint_temp: "Target",
       details: "Details",
       details_label: "Show details of {name}",
+      thermostat_label: "Open the thermostat of {room}",
       mode: "Mode",
       status: "Status",
       unavailable: "unavailable",
@@ -232,6 +234,7 @@
       setpoint_temp: "Soll",
       details: "Details",
       details_label: "Details von {name} anzeigen",
+      thermostat_label: "Thermostat von {room} öffnen",
       mode: "Betriebsart",
       status: "Status",
       unavailable: "nicht verfügbar",
@@ -294,6 +297,22 @@
   function decorativeIcon(symbol) {
     return `<span aria-hidden="true">${symbol}</span>`;
   }
+
+  /**
+   * The climate entity the backend linked to a room, if Home Assistant has a
+   * state for it (a removed or renamed entity yields no dead button).
+   */
+  function thermostatEntityId(room, hass) {
+    const entityId = room && typeof room.climate_entity_id === "string" ? room.climate_entity_id : "";
+    if (!entityId.startsWith("climate.")) return null;
+    if (!hass || !hass.states || !hass.states[entityId]) return null;
+    return entityId;
+  }
+
+  // Material Design "thermometer" glyph, inline so it renders outside Home Assistant too.
+  const THERMOSTAT_ICON =
+    '<svg class="glyph" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">' +
+    '<path fill="currentColor" d="M15 13V5A3 3 0 0 0 9 5V13A5 5 0 1 0 15 13M12 4A1 1 0 0 1 13 5V8H11V5A1 1 0 0 1 12 4Z"/></svg>';
 
   /** Render a button; `labelHtml` must already be escaped. */
   function renderButton({ action, labelHtml, className = "", focusKey = action, disabled = false, ariaLabel, data = {} }) {
@@ -926,6 +945,7 @@
     }
     .tile.expanded .tile-title { white-space: normal; overflow-wrap: anywhere; }
     .tile-head button { flex: none; }
+    .tile-head button .glyph { display: block; }
     .tile .info { margin-top: 2px; min-height: 3em; } /* two lines, keeps closed tiles level */
     .tile .info .item { white-space: nowrap; }
     .tile .week { margin-top: 8px; }
@@ -1776,6 +1796,7 @@
         <section class="tile" aria-labelledby="${escapeHtml(titleId)}">
           <div class="tile-head">
             <h3 class="tile-title" id="${escapeHtml(titleId)}" title="${escapeHtml(name)}">${escapeHtml(name)}</h3>
+            ${this._renderThermostatButton(room)}
             ${open}
           </div>
           ${this._renderInfo(room)}
@@ -1797,6 +1818,7 @@
         <section class="tile expanded" aria-labelledby="${escapeHtml(titleId)}">
           <div class="tile-head">
             <h3 class="tile-title" id="${escapeHtml(titleId)}">${escapeHtml(name)}</h3>
+            ${this._renderThermostatButton(room)}
             ${close}
           </div>
           ${this._renderSwitchConfirm()}
@@ -1804,6 +1826,20 @@
           ${this._renderSchedulePicker()}
           ${this._renderRoomBody()}
         </section>`;
+    }
+
+    /** Icon button opening the room's thermostat; empty if the backend links none HA knows. */
+    _renderThermostatButton(room) {
+      const entityId = thermostatEntityId(room, this._hass);
+      if (!entityId) return "";
+      return renderButton({
+        action: "more-info",
+        focusKey: `thermostat-${room.room_id}`,
+        labelHtml: THERMOSTAT_ICON,
+        className: "icon",
+        ariaLabel: fillTemplate(this._strings.thermostat_label, { room: room.name || room.room_id }),
+        data: { entity: entityId },
+      });
     }
 
     /** Read-only week of a closed tile; tapping a day opens the tile on that day. */
@@ -2301,6 +2337,7 @@
     axisLabels,
     overviewRooms,
     normalizeExtraClimates,
+    thermostatEntityId,
     areaNameOf,
     climateTileData,
     shownSchedule,

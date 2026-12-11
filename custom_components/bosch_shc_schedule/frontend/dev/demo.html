@@ -270,6 +270,17 @@
         attributes: { friendly_name: "Workshop" },
       },
     };
+    // Each made-up room links a made-up Bosch thermostat; the second one is
+    // unknown to Home Assistant and so gets no thermostat button.
+    rooms.forEach((room, index) => {
+      room.climate_entity_id = `climate.room_${room.room_id}`;
+      if (index === 1) return;
+      climateStates[room.climate_entity_id] = {
+        entity_id: room.climate_entity_id, state: "auto",
+        attributes: { friendly_name: room.name, current_temperature: room.current_temperature,
+                      temperature: room.setpoint_temperature },
+      };
+    });
     const HVAC_MODES = {
       en: { heat: "Heat", off: "Off", auto: "Auto" },
       de: { heat: "Heizen", off: "Aus", auto: "Automatisch" },

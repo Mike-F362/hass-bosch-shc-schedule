@@ -339,3 +339,13 @@ test("climateTileData marks unavailable and missing entities", () => {
   assert.equal(missing.exists, false);
   assert.equal(missing.name, "climate.hallway");
 });
+
+test("thermostatEntityId links only climate entities Home Assistant knows", () => {
+  const hass = { states: { "climate.room_a": { state: "auto" }, "sensor.room_a": { state: "1" } } };
+  assert.equal(h.thermostatEntityId({ climate_entity_id: "climate.room_a" }, hass), "climate.room_a");
+  assert.equal(h.thermostatEntityId({ climate_entity_id: "climate.gone" }, hass), null);
+  assert.equal(h.thermostatEntityId({ climate_entity_id: "sensor.room_a" }, hass), null);
+  assert.equal(h.thermostatEntityId({ climate_entity_id: null }, hass), null);
+  assert.equal(h.thermostatEntityId({}, hass), null);
+  assert.equal(h.thermostatEntityId({ climate_entity_id: "climate.room_a" }, undefined), null);
+});
