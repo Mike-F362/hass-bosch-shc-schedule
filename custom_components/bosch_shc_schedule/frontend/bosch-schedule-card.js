@@ -31,7 +31,7 @@
   "use strict";
 
   const CARD_TYPE = "bosch-schedule-card";
-  const CARD_VERSION = "0.5.0";
+  const CARD_VERSION = "0.5.1";
   const DOCUMENTATION_URL = "https://github.com/Mike-F362/hass-bosch-shc-schedule";
 
   const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
@@ -94,8 +94,6 @@
       activated: "Schedule “{schedule}” is now active.",
       activate_error: "Activation failed: {msg}. Try again.",
       cancel: "Cancel",
-      hint_edit: "Tap a day to edit it.",
-      hint_view: "Tap a day to see its switch points.",
       close: "Close",
       close_day: "Close {day}",
       day_has_errors: "contains errors",
@@ -128,11 +126,8 @@
       switch_confirm: "Discard the unsaved changes to “{schedule}”?",
       switch_yes: "Discard and switch",
       close_yes: "Discard and close",
-      edit_room: "Edit",
       edit_room_label: "Edit the schedules of {room}",
-      view_room: "Details",
       view_room_label: "Show the schedules of {room}",
-      close_room: "Close",
       close_room_label: "Close {room}",
       current_temp: "Now",
       setpoint_temp: "Target",
@@ -189,8 +184,6 @@
       activated: "Plan „{schedule}“ ist jetzt aktiv.",
       activate_error: "Aktivieren fehlgeschlagen: {msg}. Versuche es erneut.",
       cancel: "Abbrechen",
-      hint_edit: "Tippe auf einen Tag, um ihn zu bearbeiten.",
-      hint_view: "Tippe auf einen Tag, um seine Schaltpunkte zu sehen.",
       close: "Schließen",
       close_day: "{day} schließen",
       day_has_errors: "enthält Fehler",
@@ -224,11 +217,8 @@
       switch_confirm: "Ungespeicherte Änderungen an „{schedule}“ verwerfen?",
       switch_yes: "Verwerfen und wechseln",
       close_yes: "Verwerfen und schließen",
-      edit_room: "Bearbeiten",
       edit_room_label: "Heizpläne von {room} bearbeiten",
-      view_room: "Details",
       view_room_label: "Heizpläne von {room} anzeigen",
-      close_room: "Schließen",
       close_room_label: "{room} schließen",
       current_temp: "Ist",
       setpoint_temp: "Soll",
@@ -309,10 +299,23 @@
     return entityId;
   }
 
-  // Material Design "thermometer" glyph, inline so it renders outside Home Assistant too.
-  const THERMOSTAT_ICON =
-    '<svg class="glyph" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">' +
-    '<path fill="currentColor" d="M15 13V5A3 3 0 0 0 9 5V13A5 5 0 1 0 15 13M12 4A1 1 0 0 1 13 5V8H11V5A1 1 0 0 1 12 4Z"/></svg>';
+  // Material Design glyphs, inline so they render outside Home Assistant too.
+  function glyph(path) {
+    return (
+      '<svg class="glyph" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">' +
+      `<path fill="currentColor" d="${path}"/></svg>`
+    );
+  }
+  const THERMOSTAT_ICON = glyph("M15 13V5A3 3 0 0 0 9 5V13A5 5 0 1 0 15 13M12 4A1 1 0 0 1 13 5V8H11V5A1 1 0 0 1 12 4Z");
+  const EDIT_ICON = glyph(
+    "M20.71 7.04C21.1 6.65 21.1 6 20.71 5.63L18.37 3.29C18 2.9 17.35 2.9 16.96 3.29L15.12 5.12L18.87 8.87M3 17.25V21H6.75L17.81 9.93L14.06 6.18L3 17.25Z",
+  );
+  const VIEW_ICON = glyph(
+    "M12 9A3 3 0 0 0 9 12A3 3 0 0 0 12 15A3 3 0 0 0 15 12A3 3 0 0 0 12 9M12 17A5 5 0 0 1 7 12A5 5 0 0 1 12 7A5 5 0 0 1 17 12A5 5 0 0 1 12 17M12 4.5C7 4.5 2.73 7.61 1 12C2.73 16.39 7 19.5 12 19.5C17 19.5 21.27 16.39 23 12C21.27 7.61 17 4.5 12 4.5Z",
+  );
+  const CLOSE_ICON = glyph(
+    "M19 6.41L17.59 5L12 10.59L6.41 5L5 6.41L10.59 12L5 17.59L6.41 19L12 13.41L17.59 19L19 17.59L13.41 12L19 6.41Z",
+  );
 
   /** Render a button; `labelHtml` must already be escaped. */
   function renderButton({ action, labelHtml, className = "", focusKey = action, disabled = false, ariaLabel, data = {} }) {
@@ -864,7 +867,6 @@
       position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
       font-size: 0.75em; color: var(--secondary-text-color, #727272);
     }
-    .hint { margin-top: 6px; font-size: 0.8em; color: var(--secondary-text-color, #727272); }
     .editor {
       margin: 4px 0 8px 30px; padding: 8px 10px 10px; border-radius: 8px;
       border: 1px solid var(--divider-color, #ccc);
@@ -946,6 +948,8 @@
     .tile.expanded .tile-title { white-space: normal; overflow-wrap: anywhere; }
     .tile-head button { flex: none; }
     .tile-head button .glyph { display: block; }
+    button.icon.tinted { color: var(--primary-color, #03a9f4); }
+    button.icon.tinted.thermostat { color: var(--state-climate-heat-color, #ff8100); }
     .tile .info { margin-top: 2px; min-height: 3em; } /* two lines, keeps closed tiles level */
     .tile .info .item { white-space: nowrap; }
     .tile .week { margin-top: 8px; }
@@ -1784,9 +1788,8 @@
       const open = renderButton({
         action: "open-tile",
         focusKey: `open-${room.room_id}`,
-        labelHtml: `${decorativeIcon(this._isAdmin ? "✎" : "›")} ${escapeHtml(
-          this._isAdmin ? strings.edit_room : strings.view_room,
-        )}`,
+        labelHtml: this._isAdmin ? EDIT_ICON : VIEW_ICON,
+        className: "icon tinted",
         ariaLabel: fillTemplate(this._isAdmin ? strings.edit_room_label : strings.view_room_label, { room: name }),
         disabled: Boolean(this._busy),
         data: { room: room.room_id },
@@ -1810,7 +1813,8 @@
       const titleId = `tile-title-${room.room_id}`;
       const close = renderButton({
         action: "close-tile",
-        labelHtml: `${decorativeIcon("×")} ${escapeHtml(strings.close_room)}`,
+        labelHtml: CLOSE_ICON,
+        className: "icon tinted",
         ariaLabel: fillTemplate(strings.close_room_label, { room: name }),
         disabled: Boolean(this._busy),
       });
@@ -1836,7 +1840,7 @@
         action: "more-info",
         focusKey: `thermostat-${room.room_id}`,
         labelHtml: THERMOSTAT_ICON,
-        className: "icon",
+        className: "icon tinted thermostat",
         ariaLabel: fillTemplate(this._strings.thermostat_label, { room: room.name || room.room_id }),
         data: { entity: entityId },
       });
@@ -1972,14 +1976,12 @@
     }
 
     _renderScheduleView(schedule) {
-      const strings = this._strings;
       return [
         this._renderStatus(schedule),
         this._renderActivateConfirm(schedule),
         this._renderReadOnlyNote(schedule),
         this._renderNotice("top"),
         this._renderWeek(),
-        `<div class="hint">${escapeHtml(this._canEdit() ? strings.hint_edit : strings.hint_view)}</div>`,
         this._renderFooter(),
         this._isDirty() ? "" : this._renderNotice("bottom"),
       ].join("");
