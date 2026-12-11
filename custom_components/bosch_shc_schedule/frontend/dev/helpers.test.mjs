@@ -181,3 +181,20 @@ test("numberLocale follows the Home Assistant number format setting", () => {
   assert.equal(h.numberLocale({ language: "en", number_format: "decimal_comma" }), "de-DE");
   assert.equal(h.numberLocale({ language: "en", number_format: "system" }), undefined);
 });
+
+test("buildUpdateRequest sends the draft and the state it started from", () => {
+  const request = plain(
+    h.buildUpdateRequest({
+      roomId: "hz_1",
+      scheduleId: "abc",
+      profiles: { SATURDAY: day(["00:00", 18], ["11:30", "21.5"]) },
+      baseline: { SATURDAY: day(["00:00", 18], ["11:30", 22]) },
+    }),
+  );
+  assert.equal(request.type, "bosch_shc_schedule/update");
+  assert.equal(request.room_id, "hz_1");
+  assert.equal(request.schedule_id, "abc");
+  assert.deepEqual(request.profiles.SATURDAY, day(["00:00", 18], ["11:30", 21.5]));
+  assert.deepEqual(request.expected_profiles.SATURDAY, day(["00:00", 18], ["11:30", 22]));
+  assert.deepEqual(request.expected_profiles.MONDAY, []);
+});

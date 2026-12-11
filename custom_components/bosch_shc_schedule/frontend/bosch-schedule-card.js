@@ -8,7 +8,8 @@
  *
  * Websocket commands used:
  *   bosch_shc_schedule/rooms                                     -> [room]
- *   bosch_shc_schedule/update   {room_id, schedule_id, profiles} -> room (admin)
+ *   bosch_shc_schedule/update   {room_id, schedule_id, profiles,
+ *                                expected_profiles}               -> room (admin)
  *   bosch_shc_schedule/activate {room_id, schedule_id}           -> room (admin)
  *
  * room = {room_id, name, active_schedule_id, has_free_slots,
@@ -383,6 +384,21 @@
       }));
     }
     return result;
+  }
+
+  /**
+   * Websocket request that saves a draft. ``expected_profiles`` is the state
+   * the draft started from, so the server refuses the write if the schedule
+   * was changed elsewhere (e.g. in the Bosch app) in the meantime.
+   */
+  function buildUpdateRequest(draft) {
+    return {
+      type: "bosch_shc_schedule/update",
+      room_id: draft.roomId,
+      schedule_id: draft.scheduleId,
+      profiles: normalizeProfiles(draft.profiles),
+      expected_profiles: normalizeProfiles(draft.baseline),
+    };
   }
 
   function clonePoints(points) {
@@ -1057,7 +1073,12 @@
     /** Start a draft from the server state if there is none; returns its profiles. */
     _ensureDraft() {
       if (!this._hasDraft()) {
-        this._draft = { roomId: this._roomId, scheduleId: this._scheduleId, profiles: this._serverProfiles() };
+        this._draft = {
+          roomId: this._roomId,
+          scheduleId: this._scheduleId,
+          profiles: this._serverProfiles(),
+          baseline: this._serverProfiles(),
+        };
       }
       return this._draft.profiles;
     }
@@ -1213,12 +1234,7 @@
         this._revealProblem(firstProblem);
         return;
       }
-      const request = {
-        type: "bosch_shc_schedule/update",
-        room_id: this._roomId,
-        schedule_id: this._scheduleId,
-        profiles: normalizeProfiles(this._draft.profiles),
-      };
+      const request = buildUpdateRequest(this._draft);
       await this._runBusy("save", async () => {
         try {
           const room = await this._hass.callWS(request);
@@ -1832,6 +1848,7 @@
     isOnTemperatureGrid,
     stepTemperature,
     normalizeProfiles,
+    buildUpdateRequest,
     findDayProblems,
     toSegments,
     periodEnd,
