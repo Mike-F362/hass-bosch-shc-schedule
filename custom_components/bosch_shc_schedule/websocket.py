@@ -55,14 +55,18 @@ def room_climate_entity_id(hass: HomeAssistant, room_id: str) -> str | None:
     ``roomClimateControl_<room_id>``; its enabled climate entity is the room's
     thermostat.
     """
-    device = dr.async_get(hass).async_get_device(
-        identifiers={(BOSCH_SHC_DOMAIN, f"roomClimateControl_{room_id}")}
-    )
-    if device is None:
-        return None
-    for entry in er.async_entries_for_device(er.async_get(hass), device.id):
-        if entry.domain == "climate" and entry.disabled_by is None:
-            return entry.entity_id
+    identifier = (BOSCH_SHC_DOMAIN, f"roomClimateControl_{room_id}")
+    devices = dr.async_get(hass)
+    entities = er.async_get(hass)
+    # Looked up per bosch_shc config entry: identifiers are only unique
+    # within one entry.
+    for config_entry in hass.config_entries.async_entries(BOSCH_SHC_DOMAIN):
+        for device in dr.async_entries_for_config_entry(devices, config_entry.entry_id):
+            if identifier not in device.identifiers:
+                continue
+            for entry in er.async_entries_for_device(entities, device.id):
+                if entry.domain == "climate" and entry.disabled_by is None:
+                    return entry.entity_id
     return None
 
 
