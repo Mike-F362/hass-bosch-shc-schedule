@@ -7,6 +7,6 @@
 #       -c tests_integration/pytest.ini --rootdir=. tests_integration
 # Pinned to the Home Assistant version in use; the frontend package is needed
 # because the manifest depends on "frontend".
-homeassistant==2026.8.3
+homeassistant==2026.12.2
 home-assistant-frontend==20260729.7
 pytest-homeassistant-custom-component==0.13.357
