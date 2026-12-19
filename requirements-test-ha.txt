@@ -9,4 +9,4 @@
 # because the manifest depends on "frontend".
 homeassistant==2026.8.3
 home-assistant-frontend==20260729.7
-pytest-homeassistant-custom-component==0.13.357
+pytest-homeassistant-custom-component==0.13.375
