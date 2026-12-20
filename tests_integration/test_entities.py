@@ -58,8 +58,8 @@ async def test_entities_only_for_rooms_with_schedules(
 async def test_device_per_room_named_by_the_controller(
     hass: HomeAssistant, loaded_entry: MockConfigEntry
 ) -> None:
-    device = dr.async_get(hass).async_get_device(
-        identifiers={(DOMAIN, f"{CONTROLLER_ID}_hz_1")}
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, f"{CONTROLLER_ID}_hz_1"), loaded_entry.entry_id
     )
 
     assert device is not None
