@@ -5,8 +5,10 @@
 #   ~/venvs/bosch-shc-schedule-ha/bin/pip install -r requirements-test-ha.txt
 #   ~/venvs/bosch-shc-schedule-ha/bin/python -m pytest \
 #       -c tests_integration/pytest.ini --rootdir=. tests_integration
-# Pinned to the Home Assistant version in use; the frontend package is needed
-# because the manifest depends on "frontend".
-homeassistant==2026.8.3
-home-assistant-frontend==20260729.7
-pytest-homeassistant-custom-component==0.13.357
+# The three pins move together: pytest-homeassistant-custom-component pins an
+# exact homeassistant version, and home-assistant-frontend must match the one
+# required by that version's frontend component (the manifest depends on
+# "frontend"). Bump them by hand when a new plugin release appears.
+homeassistant==2026.10.4
+home-assistant-frontend==20260930.5
+pytest-homeassistant-custom-component==0.13.375

@@ -15,3 +15,9 @@ updates:
       interval: weekly
     commit-message:
       prefix: "test"
+    # homeassistant and home-assistant-frontend are pinned to the version that
+    # pytest-homeassistant-custom-component requires (see requirements-test-ha.txt);
+    # separate bumps of them always fail the Home Assistant tests.
+    ignore:
+      - dependency-name: "homeassistant"
+      - dependency-name: "home-assistant-frontend"
