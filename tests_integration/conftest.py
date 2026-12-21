@@ -136,6 +136,7 @@ class FakeRoom:
     ``PUT`` replaces the schedule with the body's id and answers with the
     whole room; ``activate`` sets the active schedule. ``puts`` holds the
     bodies sent; with ``put_status`` >= 400 a ``PUT`` fails and changes nothing.
+    Reading the schedules can be made to fail, also from the next write on.
     """
 
     def __init__(
@@ -145,6 +146,12 @@ class FakeRoom:
         self.state: dict[str, Any] = load_fixture("schedules_hz_1.json")
         self.puts: list[dict[str, Any]] = []
         self.put_status = 200
+        # False: a PUT is answered without a body.
+        self.put_answers_with_room = True
+        # HTTP status or exception every GET of the schedules ends with.
+        self.read_failure: int | Exception | None = None
+        # Becomes read_failure with the next write the room accepts.
+        self.read_failure_after_write: int | Exception | None = None
         aioclient_mock.get(schedules_url(room_id), side_effect=self._get)
         aioclient_mock.put(update_url(room_id), side_effect=self._put)
         for schedule in self.state["scheduleData"]:
@@ -157,6 +164,11 @@ class FakeRoom:
         return next(s for s in self.state["scheduleData"] if s["id"] == schedule_id)
 
     async def _get(self, method: str, url: URL, data: Any) -> AiohttpClientMockResponse:
+        failure = self.read_failure
+        if isinstance(failure, Exception):
+            raise failure
+        if failure is not None:
+            return AiohttpClientMockResponse(method, url, status=failure, text="boom")
         return AiohttpClientMockResponse(method, url, json=self.state)
 
     async def _put(self, method: str, url: URL, data: Any) -> AiohttpClientMockResponse:
@@ -167,13 +179,21 @@ class FakeRoom:
             copy.deepcopy(data) if s["id"] == data["id"] else s
             for s in self.state["scheduleData"]
         ]
+        self._written()
+        if not self.put_answers_with_room:
+            return AiohttpClientMockResponse(method, url, status=204)
         return AiohttpClientMockResponse(method, url, json=self.state)
 
     async def _activate(
         self, method: str, url: URL, data: Any
     ) -> AiohttpClientMockResponse:
         self.state["activeScheduleId"] = url.parts[-2]
+        self._written()
         return AiohttpClientMockResponse(method, url, status=202)
+
+    def _written(self) -> None:
+        if self.read_failure_after_write is not None:
+            self.read_failure = self.read_failure_after_write
 
 
 def fake_controller(aioclient_mock: AiohttpClientMocker) -> dict[str, FakeRoom]:
@@ -187,6 +207,7 @@ def fake_controller(aioclient_mock: AiohttpClientMocker) -> dict[str, FakeRoom]:
     )
     aioclient_mock.get(climate_url("hz_2"), status=404, json=NOT_FOUND_BODY)
     aioclient_mock.get(temperature_url("hz_2"), status=404, json=NOT_FOUND_BODY)
+    aioclient_mock.get(schedules_url("hz_3"), json=load_fixture("schedules_hz_3.json"))
     return rooms
 
 

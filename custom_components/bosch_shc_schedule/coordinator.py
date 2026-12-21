@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 import logging
 from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -32,6 +32,7 @@ from .const import (
 )
 from .models import (
     ClimateState,
+    Profiles,
     Room,
     RoomSchedules,
     Schedule,
@@ -112,14 +113,17 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
 
         Writes are serialized so two calls cannot interleave on the
         controller, and each one is preceded by a backup of the room as read
-        right then. Raises ScheduleNotFoundError, BackupError, BoschShcError.
+        right then. Raises ScheduleNotFoundError, BackupError, BoschShcError -
+        the latter only until the write went through: if just the re-read
+        fails, the room is returned as written (see ``_async_read_back``).
         """
         async with self._write_lock:
             current = await self.client.get_room_schedules(room_id)
             _require_schedule(current, schedule_id)
             await self._async_backup(current, BackupReason.ACTIVATE, schedule_id)
             await self.client.activate_schedule(room_id, schedule_id)
-        return await self.async_refresh_room(room_id)
+            written = replace(current, active_schedule_id=schedule_id)
+        return await self._async_read_back(room_id, written)
 
     async def async_update_schedule(
         self, room_id: str, schedule_id: str, change: ProfilesChange
@@ -129,9 +133,10 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
         The room is re-read under the write lock, the new profiles are
         checked, the room is backed up, then the schedule is written; nothing
         is written if any step before fails or the profiles are unchanged.
-        Returns the re-read room. Raises ScheduleNotFoundError,
-        ScheduleReadOnlyError, ScheduleValidationError, ScheduleChangedError,
-        BackupError, BoschShcError.
+        Returns the re-read room, or the room as written if only the re-read
+        fails. Raises ScheduleNotFoundError, ScheduleReadOnlyError,
+        ScheduleValidationError, ScheduleChangedError, BackupError,
+        BoschShcError.
         """
         async with self._write_lock:
             current = await self.client.get_room_schedules(room_id)
@@ -142,35 +147,43 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
                 )
             profiles = change(schedule)
             validate_profiles(profiles)
+            written = current
             if same_profiles(schedule.profiles, profiles):
                 _LOGGER.debug("Schedule %s is unchanged, nothing written", schedule_id)
             else:
                 await self._async_backup(current, BackupReason.UPDATE, schedule_id)
-                await self.client.update_schedule(room_id, schedule, profiles)
-        return await self.async_refresh_room(room_id)
+                answer = await self.client.update_schedule(room_id, schedule, profiles)
+                written = _after_update(current, answer, schedule_id, profiles)
+        return await self._async_read_back(room_id, written)
 
     async def async_restore_backup(self, backup: Backup) -> RoomData | None:
         """Write back the profiles of every schedule that differs from ``backup``.
 
         The current state is backed up first, so a restore can be undone, too.
-        The active schedule is left alone. Returns the re-read room. Raises
+        The active schedule is left alone. Returns the re-read room, or the
+        room as written if only the re-read fails. Raises
         ScheduleValidationError, BackupError, BoschShcError.
         """
         room_id = backup.room_id
         async with self._write_lock:
-            current = await self.client.get_room_schedules(room_id)
-            steps = restore_steps(current, backup.schedules)
+            written = await self.client.get_room_schedules(room_id)
+            steps = restore_steps(written, backup.schedules)
             if steps:
-                await self._async_backup(current, BackupReason.RESTORE)
+                await self._async_backup(written, BackupReason.RESTORE)
             for step in steps:
-                await self.client.update_schedule(room_id, step.schedule, step.profiles)
+                answer = await self.client.update_schedule(
+                    room_id, step.schedule, step.profiles
+                )
+                written = _after_update(
+                    written, answer, step.schedule.id, step.profiles
+                )
         _LOGGER.info(
             "Restored %d schedule(s) of room %s from %s",
             len(steps),
             room_id,
             backup.file_name,
         )
-        return await self.async_refresh_room(room_id)
+        return await self._async_read_back(room_id, written)
 
     async def _async_backup(
         self,
@@ -197,7 +210,55 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
         room = self._rooms.get(room_id)
         if room is None:
             raise KeyError(room_id)
-        room_data = await self._async_read_room(room)
+        return self._async_set_room(room_id, await self._async_read_room(room))
+
+    async def _async_read_back(
+        self, room_id: str, written: RoomSchedules
+    ) -> RoomData | None:
+        """Re-read a room after a write; if that fails, go on with ``written``.
+
+        The controller has taken the write by now, so a failing re-read is no
+        failure of the call: reporting one would make a card or an automation
+        repeat a write that is already done. The entities get the schedules as
+        written, with climate state and temperature as last known, and the
+        update is caught up on in the background.
+        """
+        try:
+            return await self.async_refresh_room(room_id)
+        except BoschShcError as err:
+            _LOGGER.warning(
+                "Room %s was written, but reading it back failed; "
+                "showing the written state until the next update: %s",
+                room_id,
+                err,
+            )
+        room_data = self._async_set_room(
+            room_id, self._room_as_written(room_id, written)
+        )
+        self.config_entry.async_create_background_task(
+            self.hass,
+            self.async_request_refresh(),
+            name=f"{DOMAIN} refresh after reading back room {room_id} failed",
+        )
+        return room_data
+
+    def _room_as_written(self, room_id: str, written: RoomSchedules) -> RoomData | None:
+        """The room with ``written`` schedules; the rest as last known."""
+        if not written.schedules:
+            return None
+        last_known = (self.data or {}).get(room_id)
+        return RoomData(
+            room=self._rooms[room_id],
+            schedules=written,
+            climate=last_known.climate if last_known is not None else None,
+            temperature=last_known.temperature if last_known is not None else None,
+        )
+
+    @callback
+    def _async_set_room(
+        self, room_id: str, room_data: RoomData | None
+    ) -> RoomData | None:
+        """Push one room to the entities, the other rooms as they are."""
         data = dict(self.data or {})
         if room_data is None:
             data.pop(room_id, None)
@@ -260,6 +321,28 @@ async def _unless_not_found[T](
         if _is_entity_not_found(err):
             return None
         raise
+
+
+def _after_update(
+    before: RoomSchedules,
+    answer: RoomSchedules | None,
+    schedule_id: str,
+    profiles: Profiles,
+) -> RoomSchedules:
+    """The room's schedules after one schedule was written successfully.
+
+    The controller's answer if it holds the schedule, else the room as read
+    ``before`` the write with the written ``profiles``.
+    """
+    if answer is not None and answer.get(schedule_id) is not None:
+        return answer
+    return replace(
+        before,
+        schedules=tuple(
+            schedule.with_profiles(profiles) if schedule.id == schedule_id else schedule
+            for schedule in before.schedules
+        ),
+    )
 
 
 def _require_schedule(schedules: RoomSchedules, schedule_id: str) -> Schedule:

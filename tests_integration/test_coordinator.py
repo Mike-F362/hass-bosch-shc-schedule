@@ -8,11 +8,13 @@ import aiohttp
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import (
     AiohttpClientMocker,
 )
 
+from custom_components.bosch_shc_schedule.api import BoschShcResponseError
 from custom_components.bosch_shc_schedule.changes import replace_days
 from custom_components.bosch_shc_schedule.const import ROOMS_REFRESH_INTERVAL
 from custom_components.bosch_shc_schedule.models import SwitchPoint
@@ -30,6 +32,8 @@ from .conftest import (
 )
 
 FIVE_MINUTE_ID = "7a1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d"
+UNNAMED_ID = "abcd0001-0000-4000-8000-00000000beef"
+SUNDAY_POINTS = [SwitchPoint(0, 19.0), SwitchPoint(425, 21.5)]
 
 
 async def test_unreachable_controller_makes_entities_unavailable(
@@ -156,3 +160,157 @@ async def test_plan_on_the_five_minute_raster_can_be_changed(
             "value": {"@type": "temperatureSwitchPointValue", "temperature": 19.0},
         }
     ]
+
+
+# --- written, but reading back fails ----------------------------------------
+
+READ_FAILURES = pytest.mark.parametrize(
+    "read_failure",
+    [500, aiohttp.ClientConnectionError("gone")],
+    ids=["http-500", "connection-lost"],
+)
+
+
+@READ_FAILURES
+@pytest.mark.parametrize(
+    "put_answers_with_room", [True, False], ids=["answer-with-room", "empty-answer"]
+)
+async def test_update_is_no_failure_when_reading_back_fails(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    caplog: pytest.LogCaptureFixture,
+    read_failure: int | Exception,
+    put_answers_with_room: bool,
+) -> None:
+    room = fake_controller(aioclient_mock)["hz_1"]
+    room.put_answers_with_room = put_answers_with_room
+    room.read_failure_after_write = read_failure
+    coordinator = loaded_entry.runtime_data
+    before = coordinator.data["hz_1"]
+
+    room_data = await coordinator.async_update_schedule(
+        "hz_1", UNNAMED_ID, replace_days(["SUNDAY"], SUNDAY_POINTS)
+    )
+
+    assert len(room.puts) == 1
+    assert room_data is not None
+    written = room_data.schedules.get(UNNAMED_ID)
+    assert written.profiles["SUNDAY"] == tuple(SUNDAY_POINTS)
+    monday_before = before.schedules.get(UNNAMED_ID).profiles["MONDAY"]
+    assert written.profiles["MONDAY"] == monday_before
+    assert [s.id for s in room_data.schedules.schedules] == [
+        s.id for s in before.schedules.schedules
+    ]
+    assert coordinator.data["hz_1"] == room_data
+    # what the write does not tell stays as last known
+    assert room_data.climate == before.climate
+    assert room_data.temperature == before.temperature
+    assert "reading it back failed" in caplog.text
+
+
+@READ_FAILURES
+async def test_activate_is_no_failure_when_reading_back_fails(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    read_failure: int | Exception,
+) -> None:
+    room = fake_controller(aioclient_mock)["hz_1"]
+    room.read_failure_after_write = read_failure
+    coordinator = loaded_entry.runtime_data
+
+    room_data = await coordinator.async_activate_schedule("hz_1", VACATION_ID)
+
+    assert room.state["activeScheduleId"] == VACATION_ID
+    assert room_data is not None
+    assert room_data.schedules.active_schedule_id == VACATION_ID
+    assert coordinator.data["hz_1"] == room_data
+
+
+async def test_select_shows_the_activated_plan_when_reading_back_fails(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """An automation switching the plan must not fail after the plan is switched."""
+    room = fake_controller(aioclient_mock)["hz_1"]
+    room.read_failure_after_write = 500
+
+    await hass.services.async_call(
+        "select",
+        "select_option",
+        {"entity_id": "select.hz_1_heating_schedule", "option": "Vacation"},
+        blocking=True,
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert hass.states.get("select.hz_1_heating_schedule").state == "Vacation"
+
+
+@READ_FAILURES
+async def test_restore_is_no_failure_when_reading_back_fails(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    read_failure: int | Exception,
+) -> None:
+    room = fake_controller(aioclient_mock)["hz_1"]
+    coordinator = loaded_entry.runtime_data
+    original = coordinator.data["hz_1"].schedules
+    for schedule_id in (UNNAMED_ID, VACATION_ID):
+        await coordinator.async_update_schedule(
+            "hz_1", schedule_id, replace_days(["SUNDAY"], SUNDAY_POINTS)
+        )
+    backups = coordinator.backups
+    oldest = (await hass.async_add_executor_job(backups.file_names, "hz_1"))[0]
+    backup = await hass.async_add_executor_job(backups.load, "hz_1", oldest)
+    room.puts.clear()
+    room.read_failure_after_write = read_failure
+
+    room_data = await coordinator.async_restore_backup(backup)
+
+    assert len(room.puts) == 2
+    assert room_data is not None
+    for schedule_id in (UNNAMED_ID, VACATION_ID):
+        assert room_data.schedules.get(schedule_id).profiles == (
+            original.get(schedule_id).profiles
+        )
+    assert coordinator.data["hz_1"] == room_data
+
+
+async def test_refresh_is_caught_up_after_a_failed_read_back(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """All rooms are polled again at once; a room still failing keeps the write."""
+    rooms = fake_controller(aioclient_mock)
+    rooms["hz_1"].read_failure_after_write = 500
+    rooms["hz_2"].state["activeScheduleId"] = VACATION_ID
+    coordinator = loaded_entry.runtime_data
+
+    await coordinator.async_activate_schedule("hz_1", VACATION_ID)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert coordinator.data["hz_2"].schedules.active_schedule_id == VACATION_ID
+    assert coordinator.data["hz_1"].schedules.active_schedule_id == VACATION_ID
+    assert coordinator.last_update_success
+
+
+async def test_failing_write_stays_a_failure(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    room = fake_controller(aioclient_mock)["hz_1"]
+    room.put_status = 500
+    coordinator = loaded_entry.runtime_data
+    before = coordinator.data["hz_1"]
+
+    with pytest.raises(BoschShcResponseError, match="HTTP 500"):
+        await coordinator.async_update_schedule(
+            "hz_1", UNNAMED_ID, replace_days(["SUNDAY"], SUNDAY_POINTS)
+        )
+
+    assert coordinator.data["hz_1"] == before

@@ -178,13 +178,22 @@ def test_update_schedule_unchanged_sends_original():
     assert session.calls[0].json == schedule.raw
 
 
-def test_update_schedule_rereads_on_empty_body():
+@pytest.mark.parametrize("body", ["", {}, []], ids=["empty", "object", "list"])
+def test_update_schedule_without_the_room_in_the_answer_reads_nothing(body):
+    """A read failing right after the PUT would report a written schedule as failed."""
     session = FakeSession()
-    session.queue(status=200, body="")
-    session.queue(body=load_fixture("schedules_hz_1.json"))
+    session.queue(status=200, body=body)
     room = _run(_client(session).update_schedule("hz_1", _schedule(), _new_week()))
-    assert [c.method for c in session.calls] == ["PUT", "GET"]
-    assert len(room.schedules) == 4
+    assert room is None
+    assert [c.method for c in session.calls] == ["PUT"]
+
+
+def test_update_schedule_with_an_unusable_answer_is_still_written():
+    session = FakeSession()
+    session.queue(body={"scheduleData": [{"profiles": []}]})
+    room = _run(_client(session).update_schedule("hz_1", _schedule(), _new_week()))
+    assert room is None
+    assert [c.method for c in session.calls] == ["PUT"]
 
 
 def test_update_schedule_refuses_system_schedule():

@@ -262,8 +262,12 @@ class BoschShcScheduleClient:
 
     async def update_schedule(
         self, room_id: str, schedule: Schedule, profiles: Profiles | None = None
-    ) -> RoomSchedules:
-        """Write a schedule and return the room's schedules afterwards.
+    ) -> RoomSchedules | None:
+        """Write a schedule; return the room's schedules if the answer has them.
+
+        None if the controller answers without them. The room is not read
+        again here: once this returns, the schedule is written, and a read
+        failing afterwards must not look like a failed write.
 
         The body is the schedule as read, with only ``profiles`` replaced.
         Nothing is sent if the ids are malformed (BoschShcInvalidIdError),
@@ -277,9 +281,14 @@ class BoschShcScheduleClient:
         _require_room(schedule, room_id)
         payload = schedule.to_api_payload(profiles)
         data = await self._request("PUT", path, payload)
-        if isinstance(data, Mapping) and "scheduleData" in data:
+        if not isinstance(data, Mapping) or "scheduleData" not in data:
+            return None
+        try:
             return self._parse(RoomSchedules.from_api, room_id, data)
-        return await self.get_room_schedules(room_id)
+        except BoschShcInvalidResponseError as err:
+            # The controller accepted the write; its answer is only a shortcut.
+            _LOGGER.debug("Answer to the write of %s not usable: %s", schedule.id, err)
+            return None
 
     async def activate_schedule(self, room_id: str, schedule_id: str) -> None:
         """Make a schedule the active one (controller answers 202, no body)."""
