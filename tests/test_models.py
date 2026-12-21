@@ -99,7 +99,7 @@ def test_minutes_to_time_rejects(minutes):
 
 
 def test_every_raster_time_round_trips_and_validates():
-    """Exhaustive over the day: all 96 raster times are accepted."""
+    """Exhaustive over the day: all 288 raster times are accepted."""
     for minutes in range(0, MINUTES_PER_DAY, TIME_STEP_MINUTES):
         assert time_to_minutes(minutes_to_time(minutes)) == minutes
     points = tuple(
@@ -107,6 +107,39 @@ def test_every_raster_time_round_trips_and_validates():
         for minutes in range(0, MINUTES_PER_DAY, TIME_STEP_MINUTES)
     )
     validate_profiles(dict.fromkeys(DAYS, points))
+
+
+def test_raster_is_five_minutes():
+    """The Bosch app stores switch points like 06:05; finer was never seen."""
+    assert TIME_STEP_MINUTES == 5
+
+
+def test_plan_on_the_five_minute_raster_is_written_back_unchanged():
+    raw = load_fixture("schedules_five_minute_raster.json")["scheduleData"][0]
+    schedule = Schedule.from_api(raw)
+    assert [point.time for point in schedule.profiles["MONDAY"]] == [
+        "00:00",
+        "06:05",
+        "11:50",
+        "21:35",
+    ]
+    validate_profiles(schedule.profiles)
+    assert schedule.to_api_payload() == raw
+
+
+def test_changing_one_day_keeps_the_five_minute_points_of_the_others():
+    raw = load_fixture("schedules_five_minute_raster.json")["scheduleData"][0]
+    schedule = Schedule.from_api(raw)
+    profiles = {**schedule.profiles, "SUNDAY": (SwitchPoint(0, 19.0),)}
+    payload = schedule.to_api_payload(profiles)
+    assert payload["profiles"][:6] == raw["profiles"][:6]
+    assert payload["profiles"][6]["switchPoints"][0]["value"]["temperature"] == 19.0
+
+
+@pytest.mark.parametrize("minutes", [367, 361, 364], ids=["06:07", "06:01", "06:04"])
+def test_time_between_the_five_minute_steps_is_invalid(minutes):
+    with pytest.raises(ScheduleValidationError, match="on the 5-minute raster"):
+        validate_profiles(_week((0, 20.0), (minutes, 21.0)))
 
 
 @pytest.mark.parametrize(
@@ -395,7 +428,7 @@ def test_with_profiles():
 
 
 def test_valid_profiles_pass():
-    validate_profiles(_week((0, 5.0), (15, 30.0), (1425, 17.5)))
+    validate_profiles(_week((0, 5.0), (5, 30.0), (1435, 17.5)))
 
 
 @pytest.mark.parametrize(
@@ -411,7 +444,7 @@ def test_valid_profiles_pass():
         (_week((0, 20.0), (360, 21.0), (360, 22.0)), "strictly ascending"),
         (_week((0, 20.0), (720, 21.0), (360, 22.0)), "strictly ascending"),
         (_week((0, 20.0), (1440, 21.0)), "outside of the day"),
-        (_week((0, 20.0), (370, 21.0)), "15-minute raster"),
+        (_week((0, 20.0), (367, 21.0)), "on the 5-minute raster"),
         (_week((0, 4.5)), "outside of"),
         (_week((0, 30.5)), "outside of"),
         (_week((0, 20.25)), "multiple of 0.5"),
@@ -470,7 +503,7 @@ def test_profiles_from_ws_accepts_int_temperature():
         _ws_week([{"time": "00:00", "temperature": "20"}]),
         _ws_week([{"time": "0:00", "temperature": 20}]),
         _ws_week(
-            [{"time": "00:00", "temperature": 20}, {"time": "06:10", "temperature": 21}]
+            [{"time": "00:00", "temperature": 20}, {"time": "06:07", "temperature": 21}]
         ),
     ],
 )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from datetime import timedelta
 
 import aiohttp
@@ -16,20 +17,25 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
     AiohttpClientMocker,
 )
 
+from custom_components.bosch_shc_schedule.changes import replace_days
 from custom_components.bosch_shc_schedule.const import (
     DEFAULT_SCAN_INTERVAL,
     ROOMS_REFRESH_INTERVAL,
 )
+from custom_components.bosch_shc_schedule.models import SwitchPoint
 
 from .conftest import (
     BASE,
     VACATION_ID,
     climate_url,
+    fake_controller,
     load_fixture,
     requests_to,
     schedules_url,
     temperature_url,
 )
+
+FIVE_MINUTE_ID = "7a1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d"
 
 
 async def _next_update(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
@@ -139,3 +145,27 @@ async def test_room_that_gets_schedules_later_gets_entities(
     await _next_update(hass, freezer)
 
     assert hass.states.get("select.hz_3_heating_schedule").state == "Workday"
+
+
+async def test_plan_on_the_five_minute_raster_can_be_changed(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """All seven days are checked on a write, also those nobody touched."""
+    room = fake_controller(aioclient_mock)["hz_1"]
+    room.state = load_fixture("schedules_five_minute_raster.json")
+    monday_to_saturday = copy.deepcopy(room.schedule(FIVE_MINUTE_ID)["profiles"][:6])
+
+    await loaded_entry.runtime_data.async_update_schedule(
+        "hz_1", FIVE_MINUTE_ID, replace_days(["SUNDAY"], [SwitchPoint(0, 19.0)])
+    )
+
+    [sent] = room.puts
+    assert sent["profiles"][:6] == monday_to_saturday
+    assert sent["profiles"][6]["switchPoints"] == [
+        {
+            "startTimeMinutes": 0,
+            "value": {"@type": "temperatureSwitchPointValue", "temperature": 19.0},
+        }
+    ]

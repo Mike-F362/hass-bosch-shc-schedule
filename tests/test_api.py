@@ -196,7 +196,7 @@ def test_update_schedule_refuses_system_schedule():
 
 def test_update_schedule_validates_before_sending():
     session = FakeSession()
-    bad = dict.fromkeys(DAYS, (SwitchPoint(0, 17.0), SwitchPoint(10, 21.0)))
+    bad = dict.fromkeys(DAYS, (SwitchPoint(0, 17.0), SwitchPoint(7, 21.0)))
     with pytest.raises(ScheduleValidationError):
         _run(_client(session).update_schedule("hz_1", _schedule(), bad))
     assert session.calls == []

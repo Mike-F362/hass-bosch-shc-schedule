@@ -33,7 +33,9 @@ DAYS: Final = (
 )
 
 MINUTES_PER_DAY: Final = 1440
-TIME_STEP_MINUTES: Final = 15
+# The controller holds switch points the Bosch app stored on a 5-minute raster
+# (e.g. 06:05, seen 2026-12-21). Whether it accepts anything finer is unknown.
+TIME_STEP_MINUTES: Final = 5
 MIN_TEMPERATURE: Final = 5.0
 MAX_TEMPERATURE: Final = 30.0
 TEMPERATURE_STEP: Final = 0.5
@@ -160,7 +162,7 @@ def validate_profiles(profiles: Profiles) -> None:
 
     Rules: every weekday present and nothing else, at least one switch point
     per day, the first one at 00:00, start times strictly ascending, below
-    24:00 and on the 15-minute raster, temperatures 5.0-30.0 °C in 0.5 steps.
+    24:00 and on the 5-minute raster, temperatures 5.0-30.0 °C in 0.5 steps.
     The maximum number of switch points per day is unknown (9 were seen) and
     therefore not checked.
     """

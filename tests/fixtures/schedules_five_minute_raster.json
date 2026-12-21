@@ -1,0 +1,150 @@
+{
+  "activeScheduleId": "7a1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d",
+  "scheduleData": [
+    {
+      "@type": "scheduleData",
+      "id": "7a1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d",
+      "name": "Five minute raster",
+      "profiles": [
+        {
+          "day": "MONDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 365,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            },
+            {
+              "startTimeMinutes": 710,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 18.5
+              }
+            },
+            {
+              "startTimeMinutes": 1295,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 16.5
+              }
+            }
+          ]
+        },
+        {
+          "day": "TUESDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 365,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "WEDNESDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 710,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 20.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "THURSDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 1295,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 16.5
+              }
+            }
+          ]
+        },
+        {
+          "day": "FRIDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 17.0
+              }
+            },
+            {
+              "startTimeMinutes": 365,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 21.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "SATURDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 18.0
+              }
+            }
+          ]
+        },
+        {
+          "day": "SUNDAY",
+          "switchPoints": [
+            {
+              "startTimeMinutes": 0,
+              "value": {
+                "@type": "temperatureSwitchPointValue",
+                "temperature": 18.0
+              }
+            }
+          ]
+        }
+      ],
+      "attributeExtensionMap": {
+        "ScheduleType": "CUSTOM",
+        "ClimateRoomControlMode": "HEATING"
+      }
+    }
+  ],
+  "hasFreeScheduleSlots": true
+}
