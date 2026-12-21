@@ -242,7 +242,25 @@ async def test_reconfigure_manual_takes_new_host_and_reloads(
         CONF_HOST: NEW_HOST,
         CONF_SSL_KEY: hass.config.path("bosch_shc/new.pem"),
     }
+    assert manual_entry.title == NEW_HOST
     assert setup_entry.call_count == 1
+
+
+async def test_reconfigure_keeps_a_renamed_title(
+    hass: HomeAssistant,
+    manual_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    hass.config_entries.async_update_entry(manual_entry, title="Controller")
+    mock_controller(aioclient_mock, base=NEW_BASE)
+    result = await manual_entry.start_reconfigure_flow(hass)
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {**MANUAL_DATA, CONF_HOST: NEW_HOST}
+    )
+
+    assert result["reason"] == "reconfigure_successful"
+    assert manual_entry.title == "Controller"
 
 
 async def test_reconfigure_rejects_another_controller(

@@ -171,16 +171,18 @@ class BoschShcScheduleConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Create the entry, or replace the data of the reconfigured one.
 
-        The title of a reconfigured entry is kept: the user may have renamed it.
+        A reconfigured entry gets the new title only while its title is still
+        the host it was set up with; a title the user chose is kept.
         """
         await self.async_set_unique_id(controller_id)
         if self.source != SOURCE_RECONFIGURE:
             self._abort_if_unique_id_configured()
             return self.async_create_entry(title=title, data=data)
         self._abort_if_unique_id_mismatch()
-        return self.async_update_reload_and_abort(
-            self._get_reconfigure_entry(), data=data
-        )
+        entry = self._get_reconfigure_entry()
+        if entry.title != entry.data.get(CONF_HOST):
+            title = entry.title
+        return self.async_update_reload_and_abort(entry, title=title, data=data)
 
     async def _async_validate(self, settings: ConnectionSettings) -> str:
         """Read controller id and rooms; return the controller id."""
