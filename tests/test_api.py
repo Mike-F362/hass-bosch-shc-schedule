@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 import re
+import select
 import shutil
+import signal
 import ssl
 import subprocess  # nosec B404 - only runs openssl for a test cert
+import sys
+import time
 
 import aiohttp
 from aiohttp import web
@@ -34,6 +39,7 @@ from custom_components.bosch_shc_schedule.models import (
 from tests.common import load_fixture
 from tests.fake_session import FakeSession
 
+ROOT = Path(__file__).parents[1]
 BASE = "https://192.0.2.10:8444/smarthome"
 WORK = "0b1d2e3f-4a5b-4c6d-8e7f-901a2b3c4d5e"
 SYS = "11111111-2222-4333-8444-555555555555"
@@ -546,6 +552,90 @@ def test_ssl_context_missing_cert_file(cert_files, tmp_path):
             str(tmp_path / "k.pem"),
             ca_chain=cert.read_text(),
         )
+
+
+@pytest.fixture
+def protected_key_files(tmp_path: Path) -> tuple[Path, Path]:
+    """A throwaway certificate whose key is protected by a pass phrase."""
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        pytest.skip("openssl not on PATH")
+    cert, key = tmp_path / "cert.pem", tmp_path / "key-protected.pem"
+    subprocess.run(  # nosec B603 - fixed argv, openssl from PATH, no shell
+        [
+            openssl, "req", "-x509", "-newkey", "rsa:2048",
+            "-passout", "pass:throwaway-test-phrase",
+            "-keyout", str(key), "-out", str(cert), "-days", "1",
+            "-subj", "/CN=test",
+        ],
+        check=True,
+        capture_output=True,
+    )  # fmt: skip
+    return cert, key
+
+
+_LOAD_CERTIFICATE = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import tests.conftest  # registers the package without Home Assistant
+from custom_components.bosch_shc_schedule.api import build_ssl_context
+try:
+    build_ssl_context(sys.argv[2], sys.argv[3], ca_chain=open(sys.argv[2]).read())
+except OSError as err:
+    print("refused:", type(err).__name__, err)
+    sys.exit(3)
+print("loaded")
+"""
+
+
+def _load_certificate_on_a_terminal(
+    cert: Path, key: Path, timeout: float = 10.0
+) -> tuple[int | None, str]:
+    """Build the context in a process that has a terminal, like HA in a shell.
+
+    Returns its exit code - None if it still waits after ``timeout`` - and
+    what it wrote to the terminal.
+    """
+    import pty  # POSIX only, the test is skipped elsewhere
+
+    pid, terminal = pty.fork()
+    if pid == 0:  # the child: no return from here
+        os.execv(  # nosec B606 - fixed argv, this Python, no shell
+            sys.executable,
+            [sys.executable, "-c", _LOAD_CERTIFICATE, str(ROOT), str(cert), str(key)],
+        )
+    output = b""
+    deadline = time.monotonic() + timeout
+    try:
+        while time.monotonic() < deadline:
+            if not select.select([terminal], [], [], 0.1)[0]:
+                continue
+            try:
+                chunk = os.read(terminal, 1024)
+            except OSError:  # EIO: the child has closed the terminal
+                break
+            if not chunk:
+                break
+            output += chunk
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if not done:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+            return None, output.decode(errors="replace")
+        return os.waitstatus_to_exitcode(status), output.decode(errors="replace")
+    finally:
+        os.close(terminal)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo terminal")
+def test_key_with_a_password_is_refused_without_asking_on_the_terminal(
+    protected_key_files,
+):
+    """OpenSSL would ask for the pass phrase and block an executor thread."""
+    exit_code, output = _load_certificate_on_a_terminal(*protected_key_files)
+    assert "pass phrase" not in output.lower()
+    assert exit_code == 3, output
+    assert "password" in output
 
 
 def test_controller_with_a_certificate_bosch_did_not_sign_is_refused(

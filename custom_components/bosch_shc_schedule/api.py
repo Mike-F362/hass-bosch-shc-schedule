@@ -117,6 +117,22 @@ class BoschCaChainError(OSError):
     """Bosch's CA chain is missing or unreadable; the controller can't be verified."""
 
 
+class ClientKeyPasswordError(OSError):
+    """The client key is protected by a password, which is not supported."""
+
+
+def _refuse_key_password() -> str:
+    """Password callback for ``load_cert_chain``: refuse instead of asking.
+
+    Without a callback OpenSSL asks for the pass phrase on the terminal Home
+    Assistant was started from and blocks the executor thread (seen with a
+    key protected by a pass phrase).
+    """
+    raise ClientKeyPasswordError(
+        "The private key is protected by a password; use a key without one"
+    )
+
+
 def load_bosch_ca_chain() -> str:
     """Return Bosch's CA chain: the one of ``boschshcpy``, else the bundled one.
 
@@ -149,8 +165,9 @@ def build_ssl_context(
     chain (see ``load_bosch_ca_chain`` unless ``ca_chain`` is given), without
     a hostname check - the certificate does not name the controller's
     address. This mirrors ``boschshcpy``. Without a usable chain the context
-    is not built (BoschCaChainError); like a missing client certificate, that
-    is an OSError.
+    is not built (BoschCaChainError), nor with a client key protected by a
+    password (ClientKeyPasswordError); like a missing client certificate,
+    both are an OSError.
     """
     if ca_chain is None:
         ca_chain = load_bosch_ca_chain()
@@ -161,7 +178,7 @@ def build_ssl_context(
         context.load_verify_locations(cadata=ca_chain)
     except (ssl.SSLError, ValueError) as err:
         raise BoschCaChainError(f"Bosch's CA chain is not usable: {err}") from err
-    context.load_cert_chain(cert_file, key_file)
+    context.load_cert_chain(cert_file, key_file, password=_refuse_key_password)
     return context
 
 
