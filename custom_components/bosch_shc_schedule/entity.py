@@ -10,11 +10,11 @@ from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
 from .coordinator import (
     BoschShcScheduleConfigEntry,
     BoschShcScheduleCoordinator,
     RoomData,
+    room_device_identifier,
 )
 from .models import RoomSchedules
 
@@ -49,13 +49,16 @@ class BoschShcScheduleEntity(CoordinatorEntity[BoschShcScheduleCoordinator]):
         super().__init__(coordinator)
         self.room_id = room_id
         controller_id = coordinator.config_entry.unique_id
+        room_name = coordinator.data[room_id].room.name
         self.entity_id = f"{platform_domain}.{room_id}_{key}"
         self._attr_translation_key = key
         self._attr_unique_id = f"{controller_id}_{room_id}_{key}"
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, f"{controller_id}_{room_id}")},
-            name=coordinator.data[room_id].room.name,
+            identifiers={room_device_identifier(controller_id, room_id)},
+            name=room_name,
             manufacturer=MANUFACTURER,
+            # Only taken when the device is created: an area chosen later stays.
+            suggested_area=room_name,
         )
 
     @property
@@ -79,12 +82,18 @@ def async_add_room_entities(
     async_add_entities: AddConfigEntryEntitiesCallback,
     entity_factory: Callable[[BoschShcScheduleCoordinator, str], Entity],
 ) -> None:
-    """Add an entity per room now and for rooms that get schedules later."""
+    """Add an entity per room now and for rooms that get schedules later.
+
+    A room the controller no longer lists loses its device and entities (see
+    the coordinator) and is forgotten here, so it gets new entities should it
+    come back.
+    """
     coordinator = entry.runtime_data
     known_rooms: set[str] = set()
 
     @callback
     def _async_add_new_rooms() -> None:
+        known_rooms.intersection_update(coordinator.listed_room_ids)
         new_rooms = sorted(coordinator.data.keys() - known_rooms)
         if not new_rooms:
             return

@@ -17,6 +17,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 import pytest
@@ -25,7 +26,7 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
     AiohttpClientMocker,
 )
 
-from custom_components.bosch_shc_schedule.const import DOMAIN
+from custom_components.bosch_shc_schedule.const import DOMAIN, ROOMS_REFRESH_INTERVAL
 
 from .conftest import (
     CONTROLLER_ID,
@@ -74,6 +75,164 @@ async def test_device_per_room_named_by_the_controller(
     assert (
         hass.states.get(SELECT_HZ_1).attributes[ATTR_FRIENDLY_NAME]
         == "Living Room Heating schedule"
+    )
+
+
+async def test_device_suggests_the_room_as_area(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry
+) -> None:
+    device = _room_device(hass, loaded_entry, "hz_1")
+
+    assert device.area_id is not None
+    assert ar.async_get(hass).async_get_area(device.area_id).name == "Living Room"
+
+
+async def test_device_follows_a_room_renamed_in_the_bosch_app(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    renamed = load_fixture("rooms.json")
+    renamed[0]["name"] = "Lounge"
+    aioclient_mock.clear_requests()
+    mock_controller(aioclient_mock, rooms=renamed)
+
+    await next_update(hass, freezer, ROOMS_REFRESH_INTERVAL)
+
+    assert _room_device(hass, loaded_entry, "hz_1").name == "Lounge"
+    assert (
+        hass.states.get(SELECT_HZ_1).attributes[ATTR_FRIENDLY_NAME]
+        == "Lounge Heating schedule"
+    )
+
+
+async def test_device_name_set_by_the_user_stays(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    devices = dr.async_get(hass)
+    devices.async_update_device(
+        _room_device(hass, loaded_entry, "hz_1").id, name_by_user="My room"
+    )
+    renamed = load_fixture("rooms.json")
+    renamed[0]["name"] = "Lounge"
+    aioclient_mock.clear_requests()
+    mock_controller(aioclient_mock, rooms=renamed)
+
+    await next_update(hass, freezer, ROOMS_REFRESH_INTERVAL)
+
+    device = _room_device(hass, loaded_entry, "hz_1")
+    assert device.name_by_user == "My room"
+    assert (
+        hass.states.get(SELECT_HZ_1).attributes[ATTR_FRIENDLY_NAME]
+        == "My room Heating schedule"
+    )
+
+
+async def test_room_deleted_on_the_controller_loses_device_and_entities(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    without_hz_2 = [room for room in load_fixture("rooms.json") if room["id"] != "hz_2"]
+    aioclient_mock.clear_requests()
+    mock_controller(aioclient_mock, rooms=without_hz_2)
+
+    await next_update(hass, freezer, ROOMS_REFRESH_INTERVAL)
+
+    assert _room_device(hass, loaded_entry, "hz_2") is None
+    assert _entity_ids(hass, loaded_entry) == [SELECT_HZ_1, SENSOR_HZ_1]
+    assert hass.states.get("select.hz_2_heating_schedule") is None
+
+
+async def test_room_that_comes_back_gets_its_entities_again(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    without_hz_2 = [room for room in load_fixture("rooms.json") if room["id"] != "hz_2"]
+    aioclient_mock.clear_requests()
+    mock_controller(aioclient_mock, rooms=without_hz_2)
+    await next_update(hass, freezer, ROOMS_REFRESH_INTERVAL)
+    aioclient_mock.clear_requests()
+    mock_controller(aioclient_mock)
+
+    await next_update(hass, freezer, ROOMS_REFRESH_INTERVAL)
+
+    assert _room_device(hass, loaded_entry, "hz_2") is not None
+    assert hass.states.get("select.hz_2_heating_schedule").state == "Workday"
+    assert "select.hz_2_heating_schedule" in _entity_ids(hass, loaded_entry)
+
+
+async def test_room_that_only_lost_its_schedules_keeps_its_device(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    aioclient_mock.clear_requests()
+    mock_controller(aioclient_mock, schedules={"hz_1": "schedules_hz_3.json"})
+
+    await next_update(hass, freezer, ROOMS_REFRESH_INTERVAL)
+
+    assert _room_device(hass, loaded_entry, "hz_1") is not None
+    assert hass.states.get(SELECT_HZ_1).state == STATE_UNAVAILABLE
+
+
+async def test_empty_room_list_removes_no_device(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """An empty list is more likely a hiccup of the controller than a wiped home."""
+    aioclient_mock.clear_requests()
+    mock_controller(aioclient_mock, rooms=[])
+
+    await next_update(hass, freezer, ROOMS_REFRESH_INTERVAL)
+
+    assert _room_device(hass, loaded_entry, "hz_1") is not None
+    assert _room_device(hass, loaded_entry, "hz_2") is not None
+
+
+async def test_rooms_after_an_empty_room_list_are_not_added_twice(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    aioclient_mock.clear_requests()
+    mock_controller(aioclient_mock, rooms=[])
+    await next_update(hass, freezer, ROOMS_REFRESH_INTERVAL)
+    aioclient_mock.clear_requests()
+    mock_controller(aioclient_mock)
+
+    await next_update(hass, freezer, ROOMS_REFRESH_INTERVAL)
+
+    assert hass.states.get(SELECT_HZ_1).state == "Workday"
+    assert "already exists" not in caplog.text
+
+
+def _room_device(
+    hass: HomeAssistant, entry: MockConfigEntry, room_id: str
+) -> dr.DeviceEntry | None:
+    return dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, f"{CONTROLLER_ID}_{room_id}"), entry.entry_id
+    )
+
+
+def _entity_ids(hass: HomeAssistant, entry: MockConfigEntry) -> list[str]:
+    return sorted(
+        entity.entity_id
+        for entity in er.async_entries_for_config_entry(
+            er.async_get(hass), entry.entry_id
+        )
     )
 
 

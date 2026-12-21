@@ -11,6 +11,7 @@ from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -88,6 +89,7 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
         self.client = client
         self._rooms: dict[str, Room] = {}
         self._rooms_read_at: datetime | None = None
+        self._listed_room_ids: set[str] = set()
         # Failed reads in a row per room, see _async_read_room_or_keep.
         self._room_failures: dict[str, int] = {}
         self._write_lock = asyncio.Lock()
@@ -307,7 +309,45 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
             rooms = await self.client.get_rooms()
             self._rooms = {room.id: room for room in rooms}
             self._rooms_read_at = now
+            if self._rooms:
+                self._listed_room_ids = set(self._rooms)
+                self._async_sync_room_devices()
         return list(self._rooms.values())
+
+    @property
+    def listed_room_ids(self) -> set[str]:
+        """Rooms the controller listed last, with or without schedules.
+
+        An empty room list is taken for a hiccup of the controller rather
+        than a home without rooms, and does not count.
+        """
+        return self._listed_room_ids
+
+    @callback
+    def _async_sync_room_devices(self) -> None:
+        """Bring the room devices in line with the controller's room list.
+
+        A room no longer listed loses its device, and with it its entities.
+        A renamed room gives its device the new name; a name the user set
+        stays, Home Assistant shows that one.
+        """
+        registry = dr.async_get(self.hass)
+        prefix = f"{self.config_entry.unique_id}_"
+        for device in dr.async_entries_for_config_entry(
+            registry, self.config_entry.entry_id
+        ):
+            room_id = _room_id_of(device, prefix)
+            if room_id is None:
+                continue
+            room = self._rooms.get(room_id)
+            if room is None:
+                _LOGGER.info(
+                    "Room %s is no longer on the controller, removing its device",
+                    room_id,
+                )
+                registry.async_remove_device(device.id)
+            elif device.name != room.name:
+                registry.async_update_device(device.id, name=room.name)
 
     async def _async_read_room_or_keep(self, room: Room) -> RoomData | None:
         """Read a room; on a room-specific error keep its last known data.
@@ -367,6 +407,19 @@ async def _unless_not_found[T](
         if _is_entity_not_found(err):
             return None
         raise
+
+
+def room_device_identifier(controller_id: str | None, room_id: str) -> tuple[str, str]:
+    """Identifier of a room's device: one device per room of a controller."""
+    return (DOMAIN, f"{controller_id}_{room_id}")
+
+
+def _room_id_of(device: dr.DeviceEntry, prefix: str) -> str | None:
+    """The room a device of this integration stands for, if it is a room device."""
+    for domain, value in device.identifiers:
+        if domain == DOMAIN and value.startswith(prefix):
+            return value.removeprefix(prefix)
+    return None
 
 
 def _after_update(
