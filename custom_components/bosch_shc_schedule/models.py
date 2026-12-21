@@ -389,11 +389,12 @@ def schedule_labels(schedules: Iterable[Schedule]) -> dict[str, str]:
 
     SYSTEM schedule -> "System"; named -> trimmed name; unnamed ->
     "Plan <first 4 characters of the id>". Repeated labels get " (2)",
-    " (3)", ... in the order given.
+    " (3)", ... by ascending schedule id: the controller's order is not
+    stable, and "(2)" must keep naming the same schedule.
     """
     labels: dict[str, str] = {}
     used: set[str] = set()
-    for schedule in schedules:
+    for schedule in sorted(schedules, key=lambda schedule: schedule.id):
         if schedule.is_system:
             base = SYSTEM_LABEL
         else:

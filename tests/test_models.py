@@ -584,6 +584,20 @@ def test_labels_duplicates_get_counters():
     }
 
 
+def test_labels_of_same_names_follow_the_schedule_ids_not_the_order():
+    """The controller's order is not stable; "(2)" must keep naming one plan."""
+    schedules = [
+        _schedule("c3", "Holiday"),
+        _schedule("a1", "Holiday"),
+        _schedule("b2", "Holiday"),
+    ]
+
+    labels = schedule_labels(schedules)
+
+    assert labels == {"a1": "Holiday", "b2": "Holiday (2)", "c3": "Holiday (3)"}
+    assert schedule_labels(reversed(schedules)) == labels
+
+
 def test_labels_two_unnamed_with_same_prefix():
     schedules = [_schedule("abcd-1", None), _schedule("abcd-2", "")]
     assert schedule_labels(schedules) == {
