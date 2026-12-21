@@ -11,6 +11,7 @@ and payloads the integration sends are checked, not a mock of the client.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Generator, Mapping
 import copy
 from datetime import timedelta
@@ -152,6 +153,8 @@ class FakeRoom:
         self.read_failure: int | Exception | None = None
         # Becomes read_failure with the next write the room accepts.
         self.read_failure_after_write: int | Exception | None = None
+        self._read_reached: asyncio.Event | None = None
+        self._read_released: asyncio.Event | None = None
         aioclient_mock.get(schedules_url(room_id), side_effect=self._get)
         aioclient_mock.put(update_url(room_id), side_effect=self._put)
         for schedule in self.state["scheduleData"]:
@@ -163,7 +166,19 @@ class FakeRoom:
         """The schedule as the fake controller holds it now."""
         return next(s for s in self.state["scheduleData"] if s["id"] == schedule_id)
 
+    def hold_reads(self) -> tuple[asyncio.Event, asyncio.Event]:
+        """Stop the next read of the schedules until it is released.
+
+        Returns (reached, release): ``reached`` is set once a read waits,
+        setting ``release`` lets it and every later read through.
+        """
+        self._read_reached, self._read_released = asyncio.Event(), asyncio.Event()
+        return self._read_reached, self._read_released
+
     async def _get(self, method: str, url: URL, data: Any) -> AiohttpClientMockResponse:
+        if self._read_reached is not None and self._read_released is not None:
+            self._read_reached.set()
+            await self._read_released.wait()
         failure = self.read_failure
         if isinstance(failure, Exception):
             raise failure

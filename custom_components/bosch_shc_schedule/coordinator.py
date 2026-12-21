@@ -88,13 +88,23 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
         self._rooms_read_at: datetime | None = None
         self._failing_rooms: set[str] = set()
         self._write_lock = asyncio.Lock()
+        # Counts every state of a room set outside of a poll (after a write).
+        self._room_versions: dict[str, int] = {}
         self.backups = BackupStore(Path(hass.config.path(DOMAIN, BACKUP_FOLDER)))
 
     async def _async_update_data(self) -> RoomDataById:
+        """Read all rooms, one after the other.
+
+        The poll does not take the write lock: reading ten rooms must not hold
+        up a save. A room written while the poll runs keeps the state set
+        after the write instead of what the poll read before it.
+        """
         try:
             rooms = await self._async_get_rooms()
             data: RoomDataById = {}
+            versions: dict[str, int] = {}
             for room in rooms:
+                versions[room.id] = self._room_versions.get(room.id, 0)
                 room_data = await self._async_read_room_or_keep(room)
                 if room_data is not None:
                     data[room.id] = room_data
@@ -104,6 +114,23 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
                 translation_key="update_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
+        return self._without_rooms_written_meanwhile(data, versions)
+
+    def _without_rooms_written_meanwhile(
+        self, polled: RoomDataById, versions: dict[str, int]
+    ) -> RoomDataById:
+        """``polled``, but rooms set since their read as they are now.
+
+        Runs without an ``await`` up to the point where the coordinator takes
+        the result as its data, so no write can come in between.
+        """
+        current = self.data or {}
+        data: RoomDataById = {}
+        for room_id, version in versions.items():
+            written_meanwhile = self._room_versions.get(room_id, 0) != version
+            source = current if written_meanwhile else polled
+            if (room_data := source.get(room_id)) is not None:
+                data[room_id] = room_data
         return data
 
     async def async_activate_schedule(
@@ -259,6 +286,7 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
         self, room_id: str, room_data: RoomData | None
     ) -> RoomData | None:
         """Push one room to the entities, the other rooms as they are."""
+        self._room_versions[room_id] = self._room_versions.get(room_id, 0) + 1
         data = dict(self.data or {})
         if room_data is None:
             data.pop(room_id, None)

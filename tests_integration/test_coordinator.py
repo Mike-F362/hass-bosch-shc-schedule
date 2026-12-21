@@ -162,6 +162,68 @@ async def test_plan_on_the_five_minute_raster_can_be_changed(
     ]
 
 
+# --- a poll running while a room is written ----------------------------------
+
+
+async def test_poll_does_not_overwrite_a_room_written_meanwhile(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """The poll read hz_1 before the write and finishes after it."""
+    rooms = fake_controller(aioclient_mock)
+    coordinator = loaded_entry.runtime_data
+    reached, release = rooms["hz_2"].hold_reads()
+    poll = hass.async_create_task(coordinator.async_refresh())
+    await reached.wait()
+
+    await coordinator.async_activate_schedule("hz_1", VACATION_ID)
+    release.set()
+    await poll
+
+    assert coordinator.data["hz_1"].schedules.active_schedule_id == VACATION_ID
+    assert hass.states.get("select.hz_1_heating_schedule").state == "Vacation"
+
+
+async def test_poll_does_not_bring_back_a_room_that_lost_its_schedules_meanwhile(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    rooms = fake_controller(aioclient_mock)
+    coordinator = loaded_entry.runtime_data
+    reached, release = rooms["hz_2"].hold_reads()
+    poll = hass.async_create_task(coordinator.async_refresh())
+    await reached.wait()
+
+    rooms["hz_1"].state = load_fixture("schedules_hz_3.json")
+    await coordinator.async_refresh_room("hz_1")
+    release.set()
+    await poll
+
+    assert "hz_1" not in coordinator.data
+
+
+async def test_poll_takes_rooms_not_written_meanwhile_as_read(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    rooms = fake_controller(aioclient_mock)
+    rooms["hz_2"].state["activeScheduleId"] = VACATION_ID
+    coordinator = loaded_entry.runtime_data
+    reached, release = rooms["hz_2"].hold_reads()
+    poll = hass.async_create_task(coordinator.async_refresh())
+    await reached.wait()
+
+    await coordinator.async_activate_schedule("hz_1", VACATION_ID)
+    release.set()
+    await poll
+
+    assert coordinator.data["hz_2"].schedules.active_schedule_id == VACATION_ID
+    assert list(coordinator.data) == ["hz_1", "hz_2"]
+
+
 # --- written, but reading back fails ----------------------------------------
 
 READ_FAILURES = pytest.mark.parametrize(
