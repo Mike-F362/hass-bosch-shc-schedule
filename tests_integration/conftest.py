@@ -11,18 +11,21 @@ and payloads the integration sends are checked, not a mock of the client.
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 import copy
+from datetime import timedelta
 import json
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 import pytest
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     MockModule,
+    async_fire_time_changed,
     mock_integration,
 )
 from pytest_homeassistant_custom_component.test_util.aiohttp import (
@@ -34,6 +37,7 @@ from yarl import URL
 from custom_components.bosch_shc_schedule.const import (
     BOSCH_SHC_DOMAIN,
     CONF_BOSCH_SHC_ENTRY_ID,
+    DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
 
@@ -80,31 +84,50 @@ def activate_url(room_id: str, schedule_id: str) -> str:
     )
 
 
-def mock_controller(aioclient_mock: AiohttpClientMocker, base: str = BASE) -> None:
+def mock_controller(
+    aioclient_mock: AiohttpClientMocker,
+    base: str = BASE,
+    *,
+    rooms: list[dict[str, Any]] | None = None,
+    schedules: Mapping[str, str] | None = None,
+) -> None:
     """Fake a controller with three rooms.
 
     hz_1 has plans, climate state and a measured temperature, hz_2 plans but
-    no climate services (HTTP 404), hz_3 no plans.
+    no climate services (HTTP 404), hz_3 no plans. ``rooms`` replaces the room
+    list, ``schedules`` names another schedule fixture for a room.
     """
+    fixtures = {
+        "hz_1": "schedules_hz_1.json",
+        "hz_2": "schedules_hz_1.json",
+        "hz_3": "schedules_hz_3.json",
+        **(schedules or {}),
+    }
     aioclient_mock.get(f"{base}/public/information", json={"macAddress": CONTROLLER_ID})
-    aioclient_mock.get(f"{base}/rooms", json=load_fixture("rooms.json"))
     aioclient_mock.get(
-        schedules_url("hz_1", base), json=load_fixture("schedules_hz_1.json")
+        f"{base}/rooms", json=load_fixture("rooms.json") if rooms is None else rooms
     )
+    for room_id, fixture in fixtures.items():
+        aioclient_mock.get(schedules_url(room_id, base), json=load_fixture(fixture))
     aioclient_mock.get(
         climate_url("hz_1", base), json=load_fixture("climate_hz_1.json")
     )
     aioclient_mock.get(
         temperature_url("hz_1", base), json=load_fixture("temperature_hz_1.json")
     )
-    aioclient_mock.get(
-        schedules_url("hz_2", base), json=load_fixture("schedules_hz_1.json")
-    )
     aioclient_mock.get(climate_url("hz_2", base), status=404, json=NOT_FOUND_BODY)
     aioclient_mock.get(temperature_url("hz_2", base), status=404, json=NOT_FOUND_BODY)
-    aioclient_mock.get(
-        schedules_url("hz_3", base), json=load_fixture("schedules_hz_3.json")
-    )
+
+
+async def next_update(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    interval: timedelta = DEFAULT_SCAN_INTERVAL,
+) -> None:
+    """Let ``interval`` pass, so the coordinator polls the controller again."""
+    freezer.tick(interval + timedelta(seconds=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
 
 
 class FakeRoom:

@@ -42,17 +42,29 @@ class HeatingScheduleSelect(BoschShcScheduleEntity, SelectEntity):
 
     @property
     def options(self) -> list[str]:
-        """Labels of all plans of the room: named, unnamed, then "System"."""
-        return self.room_data.schedules.sorted_labels
+        """Labels of all plans of the room: named, unnamed, then "System".
+
+        Empty while the room has no schedules or cannot be read.
+        """
+        room_data = self.room_data
+        return room_data.schedules.sorted_labels if room_data is not None else []
 
     @property
     def current_option(self) -> str | None:
         """Label of the active plan, None if the controller names none."""
-        return active_schedule_label(self.room_data.schedules)
+        room_data = self.room_data
+        if room_data is None:
+            return None
+        return active_schedule_label(room_data.schedules)
 
     async def async_select_option(self, option: str) -> None:
         """Activate the plan, then re-read the room."""
-        schedule = self.room_data.schedules.schedule_by_label(option)
+        room_data = self.room_data
+        schedule = (
+            room_data.schedules.schedule_by_label(option)
+            if room_data is not None
+            else None
+        )
         if schedule is None:
             raise ServiceValidationError(
                 translation_domain=DOMAIN,

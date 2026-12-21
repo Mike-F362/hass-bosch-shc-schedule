@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.select import (
     ATTR_OPTION,
     ATTR_OPTIONS,
     SERVICE_SELECT_OPTION,
 )
 from homeassistant.components.select import DOMAIN as SELECT_DOMAIN
-from homeassistant.const import ATTR_ENTITY_ID, ATTR_FRIENDLY_NAME, STATE_UNKNOWN
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    ATTR_FRIENDLY_NAME,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
@@ -28,6 +34,7 @@ from .conftest import (
     climate_url,
     load_fixture,
     mock_controller,
+    next_update,
     requests_to,
     schedules_url,
     temperature_url,
@@ -102,6 +109,32 @@ async def test_sensor_unknown_for_room_without_climate_service(
     assert state.state == STATE_UNKNOWN
     assert state.attributes["next_temperature"] is None
     assert state.attributes["active_schedule"] == "Workday"
+
+
+async def test_room_that_loses_its_schedules_is_unavailable_until_it_has_some_again(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """E.g. the room's last thermostat was moved to another room in the Bosch app."""
+    aioclient_mock.clear_requests()
+    mock_controller(aioclient_mock, schedules={"hz_1": "schedules_hz_3.json"})
+
+    await next_update(hass, freezer)
+
+    assert hass.states.get(SELECT_HZ_1).state == STATE_UNAVAILABLE
+    assert hass.states.get(SENSOR_HZ_1).state == STATE_UNAVAILABLE
+    assert "Unexpected error" not in caplog.text
+    assert "Traceback" not in caplog.text
+
+    aioclient_mock.clear_requests()
+    mock_controller(aioclient_mock)
+    await next_update(hass, freezer)
+
+    assert hass.states.get(SELECT_HZ_1).state == "Workday"
+    assert hass.states.get(SENSOR_HZ_1).state == "2026-12-08T06:30:00+00:00"
 
 
 async def test_select_option_activates_and_rereads_the_room(

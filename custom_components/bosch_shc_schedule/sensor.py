@@ -25,6 +25,7 @@ from .entity import (
     active_schedule_label,
     async_add_room_entities,
 )
+from .models import NextChange
 
 PARALLEL_UPDATES = 0
 
@@ -55,19 +56,29 @@ class HeatingNextChangeSensor(BoschShcScheduleEntity, SensorEntity):
     @property
     def native_value(self) -> datetime | None:
         """Time of the next change."""
-        climate = self.room_data.climate
-        if climate is None or climate.next_change is None:
-            return None
-        return climate.next_change.time
+        next_change = self._next_change
+        return next_change.time if next_change is not None else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Next setpoint and the label of the active plan."""
-        climate = self.room_data.climate
-        next_change = climate.next_change if climate is not None else None
+        room_data = self.room_data
+        next_change = self._next_change
         return {
             ATTR_NEXT_TEMPERATURE: (
                 next_change.temperature if next_change is not None else None
             ),
-            ATTR_ACTIVE_SCHEDULE: active_schedule_label(self.room_data.schedules),
+            ATTR_ACTIVE_SCHEDULE: (
+                active_schedule_label(room_data.schedules)
+                if room_data is not None
+                else None
+            ),
         }
+
+    @property
+    def _next_change(self) -> NextChange | None:
+        """The announced change; None without room or climate service."""
+        room_data = self.room_data
+        if room_data is None or room_data.climate is None:
+            return None
+        return room_data.climate.next_change

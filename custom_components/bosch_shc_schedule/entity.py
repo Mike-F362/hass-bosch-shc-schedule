@@ -61,12 +61,16 @@ class BoschShcScheduleEntity(CoordinatorEntity[BoschShcScheduleCoordinator]):
     @property
     def available(self) -> bool:
         """Unavailable if the controller is unreachable or the room vanished."""
-        return super().available and self.room_id in self.coordinator.data
+        return super().available and self.room_data is not None
 
     @property
-    def room_data(self) -> RoomData:
-        """The room as last read; only valid while ``available``."""
-        return self.coordinator.data[self.room_id]
+    def room_data(self) -> RoomData | None:
+        """The room as last read, None while it has no schedules or cannot be read.
+
+        Home Assistant asks for capability attributes (the options of a
+        select) before it checks ``available``, so this must not raise.
+        """
+        return self.coordinator.data.get(self.room_id)
 
 
 @callback
