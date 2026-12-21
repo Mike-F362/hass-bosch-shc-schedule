@@ -14,6 +14,9 @@
         "description": "Host und Client-Zertifikat werden bei jedem Start aus dem gewählten Bosch-SHC-Eintrag übernommen; eine neue Controller-Adresse dort wird also automatisch übernommen.",
         "data": {
           "bosch_shc_entry_id": "Controller"
+        },
+        "data_description": {
+          "bosch_shc_entry_id": "Bosch-SHC-Eintrag, dessen Host und Client-Zertifikat verwendet werden."
         }
       },
       "manual": {
@@ -29,6 +32,14 @@
           "ssl_certificate": "Zum Beispiel bosch_shc/bosch_shc-cert.pem",
           "ssl_key": "Zum Beispiel bosch_shc/bosch_shc-key.pem"
         }
+      },
+      "reconfigure": {
+        "title": "Verbindung ändern",
+        "description": "Woher soll die Verbindung zum Smart Home Controller künftig kommen? Es muss derselbe Controller sein.",
+        "menu_options": {
+          "bosch_shc": "Aus der Integration Bosch SHC (empfohlen)",
+          "manual": "Host und Zertifikat eingeben"
+        }
       }
     },
     "error": {
@@ -38,7 +49,9 @@
       "invalid_host": "Der Host ist keine gültige IP-Adresse und kein gültiger Hostname."
     },
     "abort": {
-      "already_configured": "Dieser Controller ist bereits eingerichtet."
+      "already_configured": "Dieser Controller ist bereits eingerichtet.",
+      "reconfigure_successful": "Die Verbindung wurde geändert.",
+      "unique_id_mismatch": "Das ist ein anderer Controller. Bitte als neuen Eintrag einrichten."
     }
   },
   "entity": {

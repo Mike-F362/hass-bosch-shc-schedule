@@ -1,10 +1,10 @@
-"""Config flow: from a bosch_shc entry, manual, and the error paths."""
+"""Config flow: from a bosch_shc entry, manual, reconfigure, and the error paths."""
 
 from __future__ import annotations
 
 from collections.abc import Generator
 import ssl
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import aiohttp
 from homeassistant.config_entries import SOURCE_USER
@@ -24,7 +24,7 @@ from custom_components.bosch_shc_schedule.const import (
     DOMAIN,
 )
 
-from .conftest import BASE, CONTROLLER_ID, HOST, mock_controller
+from .conftest import BASE, CONTROLLER_ID, HOST, load_fixture, mock_controller
 
 MANUAL_INPUT = {
     CONF_HOST: f" {HOST} ",
@@ -33,13 +33,34 @@ MANUAL_INPUT = {
 }
 
 
+NEW_HOST = "192.0.2.20"
+NEW_BASE = f"https://{NEW_HOST}:8444/smarthome"
+OTHER_CONTROLLER_ID = "00-00-5e-00-53-02"
+
+MANUAL_DATA = {
+    CONF_HOST: HOST,
+    CONF_SSL_CERTIFICATE: "/config/bosch_shc/cert.pem",
+    CONF_SSL_KEY: "/config/bosch_shc/key.pem",
+}
+
+
 @pytest.fixture(autouse=True)
-def no_setup() -> Generator[None]:
+def setup_entry() -> Generator[AsyncMock]:
     """The flow is tested on its own; setting the entry up is not."""
     with patch(
         "custom_components.bosch_shc_schedule.async_setup_entry", return_value=True
-    ):
-        yield
+    ) as mock:
+        yield mock
+
+
+@pytest.fixture
+def manual_entry(hass: HomeAssistant) -> MockConfigEntry:
+    """Our entry, set up manually with absolute certificate paths."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, title=HOST, unique_id=CONTROLLER_ID, data=MANUAL_DATA
+    )
+    entry.add_to_hass(hass)
+    return entry
 
 
 async def _start(hass: HomeAssistant) -> dict:
@@ -178,3 +199,163 @@ async def test_error_then_retry_succeeds(
     )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+def _suggested_values(result: dict) -> dict[str, object]:
+    """The values a form is pre-filled with."""
+    return {
+        str(key): key.description["suggested_value"]
+        for key in result["data_schema"].schema
+        if key.description and "suggested_value" in key.description
+    }
+
+
+async def test_reconfigure_manual_prefills_the_stored_values(
+    hass: HomeAssistant, manual_entry: MockConfigEntry
+) -> None:
+    result = await manual_entry.start_reconfigure_flow(hass)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "manual"
+    assert _suggested_values(result) == MANUAL_DATA
+
+
+async def test_reconfigure_manual_takes_new_host_and_reloads(
+    hass: HomeAssistant,
+    manual_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    setup_entry: AsyncMock,
+) -> None:
+    mock_controller(aioclient_mock, base=NEW_BASE)
+    result = await manual_entry.start_reconfigure_flow(hass)
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {**MANUAL_DATA, CONF_HOST: f" {NEW_HOST} ", CONF_SSL_KEY: "bosch_shc/new.pem"},
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert manual_entry.data == {
+        **MANUAL_DATA,
+        CONF_HOST: NEW_HOST,
+        CONF_SSL_KEY: hass.config.path("bosch_shc/new.pem"),
+    }
+    assert setup_entry.call_count == 1
+
+
+async def test_reconfigure_rejects_another_controller(
+    hass: HomeAssistant,
+    manual_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    aioclient_mock.get(
+        f"{NEW_BASE}/public/information", json={"macAddress": OTHER_CONTROLLER_ID}
+    )
+    aioclient_mock.get(f"{NEW_BASE}/rooms", json=load_fixture("rooms.json"))
+    result = await manual_entry.start_reconfigure_flow(hass)
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {**MANUAL_DATA, CONF_HOST: NEW_HOST}
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "unique_id_mismatch"
+    assert manual_entry.data == MANUAL_DATA
+
+
+async def test_reconfigure_unreachable_keeps_the_entry(
+    hass: HomeAssistant,
+    manual_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    aioclient_mock.get(
+        f"{NEW_BASE}/public/information", exc=aiohttp.ClientConnectionError()
+    )
+    result = await manual_entry.start_reconfigure_flow(hass)
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {**MANUAL_DATA, CONF_HOST: NEW_HOST}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "cannot_connect"}
+    assert manual_entry.data == MANUAL_DATA
+
+
+async def test_reconfigure_unreadable_certificate_keeps_the_entry(
+    hass: HomeAssistant, manual_entry: MockConfigEntry
+) -> None:
+    result = await manual_entry.start_reconfigure_flow(hass)
+
+    with patch(
+        "custom_components.bosch_shc_schedule.connection.build_ssl_context",
+        side_effect=ssl.SSLError("bad key"),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {**MANUAL_DATA, CONF_SSL_KEY: "bosch_shc/broken.pem"}
+        )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "invalid_certificate"}
+    assert manual_entry.data == MANUAL_DATA
+
+
+async def test_reconfigure_from_bosch_shc_to_manual(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    mock_controller(aioclient_mock)
+    result = await config_entry.start_reconfigure_flow(hass)
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "reconfigure"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "manual"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], MANUAL_DATA
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert config_entry.data == MANUAL_DATA
+
+
+async def test_reconfigure_from_manual_to_bosch_shc(
+    hass: HomeAssistant,
+    manual_entry: MockConfigEntry,
+    bosch_shc_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    mock_controller(aioclient_mock)
+    result = await manual_entry.start_reconfigure_flow(hass)
+    assert result["type"] is FlowResultType.MENU
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "bosch_shc"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_BOSCH_SHC_ENTRY_ID: bosch_shc_entry.entry_id}
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert manual_entry.data == {CONF_BOSCH_SHC_ENTRY_ID: bosch_shc_entry.entry_id}
+
+
+async def test_reconfigure_bosch_shc_preselects_the_followed_entry(
+    hass: HomeAssistant, config_entry: MockConfigEntry, bosch_shc_entry: MockConfigEntry
+) -> None:
+    result = await config_entry.start_reconfigure_flow(hass)
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "bosch_shc"}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert _suggested_values(result) == {
+        CONF_BOSCH_SHC_ENTRY_ID: bosch_shc_entry.entry_id
+    }

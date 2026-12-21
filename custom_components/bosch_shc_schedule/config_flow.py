@@ -5,7 +5,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    SOURCE_RECONFIGURE,
+    ConfigFlow,
+    ConfigFlowResult,
+)
 from homeassistant.const import CONF_HOST
 from homeassistant.helpers.selector import (
     SelectOptionDict,
@@ -51,6 +55,9 @@ class BoschShcScheduleConfigFlow(ConfigFlow, domain=DOMAIN):
 
     The unique id is the controller's MAC address as the controller reports
     it - the value bosch_shc uses as its unique id, too.
+
+    Reconfiguring runs the same two steps; it may switch between following a
+    bosch_shc entry and a manual connection, but not to another controller.
     """
 
     VERSION = 1
@@ -59,9 +66,18 @@ class BoschShcScheduleConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Offer the bosch_shc entries if there are any, else ask manually."""
+        return await self._async_choose_source("user")
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Change host and certificate, or where they come from."""
+        return await self._async_choose_source("reconfigure")
+
+    async def _async_choose_source(self, step_id: str) -> ConfigFlowResult:
         if bosch_shc_entries(self.hass):
             return self.async_show_menu(
-                step_id="user", menu_options=[STEP_BOSCH_SHC, STEP_MANUAL]
+                step_id=step_id, menu_options=[STEP_BOSCH_SHC, STEP_MANUAL]
             )
         return await self.async_step_manual()
 
@@ -83,9 +99,8 @@ class BoschShcScheduleConfigFlow(ConfigFlow, domain=DOMAIN):
                 except ConnectionValidationError as err:
                     errors["base"] = err.reason
                 else:
-                    await self.async_set_unique_id(controller_id)
-                    self._abort_if_unique_id_configured()
-                    return self.async_create_entry(
+                    return await self._async_finish(
+                        controller_id,
                         title=source.title,
                         data={CONF_BOSCH_SHC_ENTRY_ID: source.entry_id},
                     )
@@ -94,14 +109,17 @@ class BoschShcScheduleConfigFlow(ConfigFlow, domain=DOMAIN):
             SelectOptionDict(value=entry_id, label=entry.title)
             for entry_id, entry in sources.items()
         ]
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_BOSCH_SHC_ENTRY_ID): SelectSelector(
+                    SelectSelectorConfig(options=options)
+                )
+            }
+        )
         return self.async_show_form(
             step_id=STEP_BOSCH_SHC,
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_BOSCH_SHC_ENTRY_ID): SelectSelector(
-                        SelectSelectorConfig(options=options)
-                    )
-                }
+            data_schema=self.add_suggested_values_to_schema(
+                schema, user_input or self._stored_data()
             ),
             errors=errors,
         )
@@ -124,9 +142,8 @@ class BoschShcScheduleConfigFlow(ConfigFlow, domain=DOMAIN):
             except ConnectionValidationError as err:
                 errors["base"] = err.reason
             else:
-                await self.async_set_unique_id(controller_id)
-                self._abort_if_unique_id_configured()
-                return self.async_create_entry(
+                return await self._async_finish(
+                    controller_id,
                     title=settings.host,
                     data={
                         CONF_HOST: settings.host,
@@ -137,8 +154,32 @@ class BoschShcScheduleConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id=STEP_MANUAL,
-            data_schema=self.add_suggested_values_to_schema(MANUAL_SCHEMA, user_input),
+            data_schema=self.add_suggested_values_to_schema(
+                MANUAL_SCHEMA, user_input or self._stored_data()
+            ),
             errors=errors,
+        )
+
+    def _stored_data(self) -> dict[str, Any]:
+        """The data of the entry being reconfigured, to pre-fill the forms."""
+        if self.source != SOURCE_RECONFIGURE:
+            return {}
+        return dict(self._get_reconfigure_entry().data)
+
+    async def _async_finish(
+        self, controller_id: str, *, title: str, data: dict[str, Any]
+    ) -> ConfigFlowResult:
+        """Create the entry, or replace the data of the reconfigured one.
+
+        The title of a reconfigured entry is kept: the user may have renamed it.
+        """
+        await self.async_set_unique_id(controller_id)
+        if self.source != SOURCE_RECONFIGURE:
+            self._abort_if_unique_id_configured()
+            return self.async_create_entry(title=title, data=data)
+        self._abort_if_unique_id_mismatch()
+        return self.async_update_reload_and_abort(
+            self._get_reconfigure_entry(), data=data
         )
 
     async def _async_validate(self, settings: ConnectionSettings) -> str:
