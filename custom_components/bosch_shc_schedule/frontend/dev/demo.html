@@ -11,8 +11,14 @@
 
     URL parameters (for screenshots): layout=single|overview, theme=dark,
     lang=en, width=<px>, admin=0, open=<room_id>, day=<MONDAY..SUNDAY>,
-    dirty=1 (opens the day and changes one temperature).
+    dirty=1 (opens the day and changes one temperature), fault=<mode> (see
+    the "Fehlerfall" picker).
     Two made-up thermostats outside the controller come in via extra_climates.
+
+    The mock follows the backend: 5-minute raster, `expected_profiles` ends in
+    `schedule_changed`, errors carry `code` and `translation_placeholders`.
+    "Plan in der App wechseln" changes the active plan the way the Bosch app
+    would and updates the select entity, which makes the card reload.
   -->
   <style>
     body {
@@ -58,12 +64,21 @@
     <label><input type="checkbox" id="dark"> Dark</label>
     <label>Sprache <select id="lang"><option value="de">de</option><option value="en">en</option></select></label>
     <label>Breite <select id="width">
-      <option value="">voll</option><option value="375">375 px</option><option value="500">500 px</option>
-      <option value="800">800 px</option>
+      <option value="">voll</option><option value="300">300 px</option><option value="375">375 px</option>
+      <option value="500">500 px</option><option value="800">800 px</option>
     </select></label>
-    <label><input type="checkbox" id="fail"> WS-Fehler simulieren</label>
+    <label>Fehlerfall <select id="fault">
+      <option value="">keiner</option>
+      <option value="all">alle Aufrufe scheitern</option>
+      <option value="load">Laden scheitert</option>
+      <option value="write_arrived">Schreiben: Fehler, aber angekommen</option>
+      <option value="write_lost">Schreiben: Fehler, nicht angekommen</option>
+      <option value="write_late">Schreiben: Fehler, kommt nach 15 s an</option>
+      <option value="backup">Sicherung scheitert</option>
+    </select></label>
     <label><input type="checkbox" id="slow"> langsam (1,5 s)</label>
     <button id="external">Externe Änderung</button>
+    <button id="switch">Plan in der App wechseln</button>
   </div>
   <div id="wrap"><bosch-schedule-card id="card"></bosch-schedule-card></div>
   <div id="log"></div>
@@ -117,10 +132,11 @@
         current_temperature: 19.6, setpoint_temperature: 19,
         next_change: { time: "16:30", temperature: 20 },
         schedules: [
+          // Switch points off the quarter hours, as the Bosch app sets them (5-minute raster).
           { id: "k1", name: "Cooking", type: "CUSTOM", profiles: week(
-            [p("00:00", 16), p("06:15", 19), p("08:30", 17), p("11:30", 19.5), p("13:00", 17),
-             p("16:30", 20), p("20:00", 17)],
-            [p("00:00", 16), p("08:30", 19.5), p("21:00", 16)]) },
+            [p("00:00", 16), p("06:05", 19), p("08:30", 17), p("11:50", 19.5), p("13:00", 17),
+             p("16:30", 20), p("21:35", 17)],
+            [p("00:00", 16), p("08:25", 19.5), p("21:05", 16)]) },
           { id: "k2", name: "System", type: "SYSTEM", profiles: system },
         ],
       },
@@ -208,9 +224,14 @@
       el.textContent = `${new Date().toLocaleTimeString()} ${msg}\n` + el.textContent;
     };
     const clone = (value) => JSON.parse(JSON.stringify(value));
-    const wsError = (code, message) => Object.assign(new Error(message), { code });
+    // Shaped like a rejection of hass.callWS: a plain object, not an Error.
+    const wsError = (code, message, error) =>
+      error === undefined
+        ? { code, message }
+        : { code, message, translation_key: code, translation_domain: "bosch_shc_schedule",
+            translation_placeholders: { error } };
 
-    // Mirror of the backend rules (first 00:00, ascending, 15-min raster, 5-30 °C in 0.5).
+    // Mirror of the backend rules (first 00:00, ascending, 5-min raster, 5-30 °C in 0.5).
     function backendValidate(profiles) {
       for (const day of DAYS) {
         const points = profiles[day];
@@ -221,7 +242,7 @@
           if (!m) throw wsError("invalid_format", `${day}: bad time ${pt.time}`);
           const min = Number(m[1]) * 60 + Number(m[2]);
           if (i === 0 && min !== 0) throw wsError("invalid_format", `${day}: first switch point must be 00:00`);
-          if (min % 15 || min <= prev || min >= 1440) throw wsError("invalid_format", `${day}: bad time ${pt.time}`);
+          if (min % 5 || min <= prev || min >= 1440) throw wsError("invalid_format", `${day}: bad time ${pt.time}`);
           if (typeof pt.temperature !== "number" || pt.temperature < 5 || pt.temperature > 30 || (pt.temperature * 2) % 1)
             throw wsError("invalid_format", `${day}: bad temperature ${pt.temperature}`);
           prev = min;
@@ -229,29 +250,67 @@
       }
     }
 
+    const writeFailed = () =>
+      wsError("write_failed", "Writing to the controller failed: Timeout reading the schedule (simulated)",
+              "Timeout reading the schedule (simulated)");
+
+    /** Apply a write, or not, as the chosen fault says; throws like the backend. */
+    function writeWithFault(apply) {
+      const fault = byId("fault").value;
+      if (fault === "backup") {
+        throw wsError("backup_failed", "Nothing was written because the backup failed: No space left on device (simulated)",
+                      "No space left on device (simulated)");
+      }
+      if (fault === "write_lost") throw writeFailed();
+      if (fault === "write_arrived") {
+        apply();
+        updateEntities();
+        throw writeFailed();
+      }
+      if (fault === "write_late") {
+        setTimeout(() => {
+          apply();
+          log("late write arrived at the controller; the coordinator sees it with its next poll");
+          updateEntities();
+        }, 15000);
+        throw writeFailed();
+      }
+      apply();
+      updateEntities();
+    }
+
     async function callWS(msg) {
       log(`callWS ${JSON.stringify(msg).slice(0, 160)}`);
-      await new Promise((r) => setTimeout(r, document.getElementById("slow").checked ? 1500 : 300));
-      if (document.getElementById("fail").checked) throw wsError("home_assistant_error", "Controller not reachable (simulated)");
+      await new Promise((r) => setTimeout(r, byId("slow").checked ? 1500 : 300));
+      const fault = byId("fault").value;
+      if (fault === "all") throw wsError("home_assistant_error", "Controller not reachable (simulated)");
       const room = rooms.find((r) => r.room_id === msg.room_id);
       switch (msg.type) {
         case "bosch_shc_schedule/rooms":
+          if (fault === "load") throw wsError("not_loaded", "Bosch SHC Schedules is not loaded.");
           return clone(rooms);
         case "bosch_shc_schedule/update": {
           if (!hass.user.is_admin) throw wsError("unauthorized", "Unauthorized");
-          if (!room) throw wsError("not_found", "Unknown room");
+          if (!room) throw wsError("room_not_found", `There is no room ${msg.room_id} with heating schedules.`);
           const schedule = room.schedules.find((s) => s.id === msg.schedule_id);
-          if (!schedule) throw wsError("not_found", "Unknown schedule");
-          if (schedule.type === "SYSTEM") throw wsError("not_supported", "System schedules are read-only");
+          if (!schedule) throw wsError("schedule_not_found", "The heating schedule does not exist (any more)", msg.schedule_id);
+          if (schedule.type === "SYSTEM") throw wsError("schedule_read_only", "System schedules cannot be changed", schedule.id);
           backendValidate(msg.profiles);
-          schedule.profiles = clone(msg.profiles);
+          if (msg.expected_profiles && JSON.stringify(msg.expected_profiles) !== JSON.stringify(schedule.profiles)) {
+            throw wsError("schedule_changed",
+                          "The heating schedule was changed in the meantime, for example in the Bosch app.",
+                          `${room.room_id}: ${schedule.name}`);
+          }
+          writeWithFault(() => { schedule.profiles = clone(msg.profiles); });
           return clone(room);
         }
         case "bosch_shc_schedule/activate": {
           if (!hass.user.is_admin) throw wsError("unauthorized", "Unauthorized");
-          if (!room) throw wsError("not_found", "Unknown room");
-          if (!room.schedules.some((s) => s.id === msg.schedule_id)) throw wsError("not_found", "Unknown schedule");
-          room.active_schedule_id = msg.schedule_id;
+          if (!room) throw wsError("room_not_found", `There is no room ${msg.room_id} with heating schedules.`);
+          if (!room.schedules.some((s) => s.id === msg.schedule_id)) {
+            throw wsError("schedule_not_found", "The heating schedule does not exist (any more)", msg.schedule_id);
+          }
+          writeWithFault(() => { room.active_schedule_id = msg.schedule_id; });
           return clone(room);
         }
         default:
@@ -286,7 +345,36 @@
       de: { heat: "Heizen", off: "Aus", auto: "Automatisch" },
     };
 
+    // Entity registry as hass.entities shows it: the integration's select per
+    // room carries platform "bosch_shc_schedule" - that is what the card watches.
+    const ownEntityId = (room) => `select.${room.room_id}_heating_schedule`;
+    const entities = { "climate.hallway_thermostat": { device_id: "dev_hallway", platform: "made_up_climate" } };
+    rooms.filter((room) => room.schedules.length).forEach((room) => {
+      entities[ownEntityId(room)] = { entity_id: ownEntityId(room), platform: "bosch_shc_schedule" };
+    });
+    let states = { ...climateStates };
+
+    /**
+     * What the coordinator's poll does to the entities: a new state object
+     * for every entity whose state changed, the old one for all others.
+     */
+    function updateEntities() {
+      const next = { ...states };
+      let changed = false;
+      for (const room of rooms) {
+        if (!room.schedules.length) continue;
+        const active = room.schedules.find((s) => s.id === room.active_schedule_id);
+        const value = active ? active.name || active.id : "unknown";
+        if (next[ownEntityId(room)] && next[ownEntityId(room)].state === value) continue;
+        next[ownEntityId(room)] = { entity_id: ownEntityId(room), state: value, attributes: {} };
+        changed = true;
+      }
+      if (!changed) return;
+      states = next;
+      if (hass) pushHass();
+    }
     let hass;
+    updateEntities();
     const card = document.getElementById("card");
     const params = new URLSearchParams(location.search);
     const byId = (id) => document.getElementById(id);
@@ -296,8 +384,8 @@
         user: { name: "Demo", is_admin: byId("admin").checked },
         language: lang,
         locale: { language: lang, number_format: "language", time_format: "language" },
-        states: climateStates,
-        entities: { "climate.hallway_thermostat": { device_id: "dev_hallway" } },
+        states,
+        entities,
         devices: { dev_hallway: { area_id: "hallway" } },
         areas: { hallway: { name: "Hallway" } },
         formatEntityState: (stateObj) => (HVAC_MODES[lang] || HVAC_MODES.en)[stateObj.state] || stateObj.state,
@@ -326,6 +414,7 @@
     byId("layout").value = params.get("layout") === "single" ? "single" : "overview";
     byId("dark").checked = params.get("theme") === "dark";
     byId("admin").checked = params.get("admin") !== "0";
+    if (params.has("fault")) byId("fault").value = params.get("fault");
     if (params.get("lang") === "en") byId("lang").value = "en";
     if (params.has("width")) {
       const width = params.get("width");
@@ -368,10 +457,20 @@
     byId("lang").addEventListener("change", pushHass);
     byId("dark").addEventListener("change", applyTheme);
     byId("width").addEventListener("change", applyWidth);
+    byId("fault").addEventListener("change", () => log(`fault: ${byId("fault").value || "none"}`));
     // Simulates a change made in the Bosch app: Studio Monday 00:00 -> 16 °C.
+    // No entity changes with it; the card sees it with its next load.
     byId("external").addEventListener("click", () => {
       rooms[0].schedules[0].profiles.MONDAY[0].temperature = 16;
       log("external change: Studio/Workday MONDAY[0] = 16");
+    });
+    // Simulates switching the active plan of Studio in the Bosch app; the
+    // coordinator's poll changes the select entity, and the card reloads.
+    byId("switch").addEventListener("click", () => {
+      const studio = rooms[0];
+      studio.active_schedule_id = studio.active_schedule_id === "a1" ? "a2" : "a1";
+      log(`app switched Studio to ${studio.active_schedule_id}; select entity updated`);
+      updateEntities();
     });
   </script>
 </body>

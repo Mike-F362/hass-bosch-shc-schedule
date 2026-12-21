@@ -1,54 +1,11 @@
 // Unit tests for the pure helpers of bosch-schedule-card.js.
-// Run from the repository root: node --test custom_components/bosch_shc_schedule/frontend/dev/
+// Run from the repository root:
+//   node --test custom_components/bosch_shc_schedule/frontend/dev/helpers.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import vm from "node:vm";
-
-/** Minimal custom element registry; whenDefined resolves via resolveWhenDefined(). */
-function createRegistry() {
-  const definitions = new Map();
-  const waiting = new Map();
-  return {
-    definitions,
-    get: (name) => definitions.get(name),
-    define: (name, cls) => definitions.set(name, cls),
-    whenDefined: (name) => new Promise((resolve) => waiting.set(name, resolve)),
-    resolveWhenDefined: (name) => waiting.get(name)?.(),
-  };
-}
-
-const CARD_SOURCE = readFileSync(fileURLToPath(new URL("../bosch-schedule-card.js", import.meta.url)), "utf8");
-
-/** Run the card file in a sandbox with just enough DOM stubs to register it. */
-function runCard({ registry = createRegistry(), isHomeAssistantPage = false } = {}) {
-  const sandbox = {
-    HTMLElement: class {},
-    customElements: registry,
-    document: {
-      documentElement: { lang: "en" },
-      querySelector: (selector) => (isHomeAssistantPage && selector === "home-assistant" ? {} : null),
-    },
-    navigator: { language: "en" },
-    console: { info() {} },
-    Intl,
-  };
-  sandbox.window = sandbox;
-  vm.runInNewContext(CARD_SOURCE, sandbox);
-  return sandbox;
-}
-
-function loadHelpers() {
-  const registry = createRegistry();
-  const sandbox = runCard({ registry });
-  return { helpers: registry.get("bosch-schedule-card").helpers, customCards: sandbox.customCards };
-}
+import { createRegistry, day, loadHelpers, plain, runCard } from "./card-sandbox.mjs";
 
 const { helpers: h, customCards } = loadHelpers();
-// Objects from the sandbox have foreign prototypes; compare plain copies.
-const plain = (value) => JSON.parse(JSON.stringify(value));
-const day = (...pairs) => pairs.map(([time, temperature]) => ({ time, temperature }));
 const codes = (points) => plain(h.findDayProblems(points)).map((p) => `${p.index}:${p.code}`);
 const slot = (points) => plain(h.findInsertSlot(points));
 
@@ -107,7 +64,7 @@ test("a valid day has no problems", () => {
 test("validation mirrors the backend rules", () => {
   assert.deepEqual(codes([]), ["-1:empty"]);
   assert.deepEqual(codes(day(["00:15", 20])), ["0:first"]);
-  assert.deepEqual(codes(day(["00:00", 20], ["06:10", 20])), ["1:raster"]);
+  assert.deepEqual(codes(day(["00:00", 20], ["06:07", 20])), ["1:raster"]);
   assert.deepEqual(codes(day(["00:00", 20], ["08:00", 20], ["07:00", 20])), ["2:order"]);
   assert.deepEqual(codes(day(["00:00", 20], ["08:00", 20], ["08:00", 20])), ["2:order"]);
   assert.deepEqual(codes(day(["00:00", 20], ["xx", 20])), ["1:time"]);
@@ -117,8 +74,18 @@ test("validation mirrors the backend rules", () => {
   assert.deepEqual(codes(day(["00:00", 5], ["01:00", 30])), []);
 });
 
+test("switch points on the controller's 5-minute raster are valid", () => {
+  assert.deepEqual(codes(day(["00:00", 17], ["06:05", 21], ["11:50", 18.5], ["21:35", 17])), []);
+  assert.deepEqual(codes(day(["00:00", 17], ["23:55", 21])), []);
+});
+
+test("times between the 5-minute steps are rejected", () => {
+  assert.deepEqual(codes(day(["00:00", 17], ["06:07", 21])), ["1:raster"]);
+  assert.deepEqual(codes(day(["00:00", 17], ["06:01", 21], ["06:04", 20])), ["1:raster", "2:raster"]);
+});
+
 test("problems carry the field for focusing and highlighting", () => {
-  const [time, temp] = h.findDayProblems(day(["00:00", 20], ["06:10", 31]));
+  const [time, temp] = h.findDayProblems(day(["00:00", 20], ["06:07", 31]));
   assert.equal(time.field, "time");
   assert.equal(temp.field, "temperature");
 });
@@ -138,9 +105,35 @@ test("findInsertSlot picks the middle of the largest gap on the raster", () => {
   assert.deepEqual(slot(day(["00:00", 17])), { index: 1, minutes: 720 });
 });
 
+test("findInsertSlot proposes a quarter hour even between points off the quarter hours", () => {
+  assert.deepEqual(slot(day(["00:00", 17], ["06:05", 21], ["11:50", 17])), { index: 3, minutes: 1080 });
+  assert.deepEqual(slot(day(["00:00", 17], ["00:05", 21], ["23:55", 17])), { index: 2, minutes: 720 });
+});
+
+test("findInsertSlot falls back to the 5-minute raster in a narrow gap", () => {
+  const everyQuarter = Array.from({ length: 96 }, (_, i) => ({ time: h.formatTime(i * 15), temperature: 20 }));
+  assert.deepEqual(slot(everyQuarter), { index: 1, minutes: 5 });
+  const narrow = Array.from({ length: 288 }, (_, i) => ({ time: h.formatTime(i * 5), temperature: 20 }));
+  narrow.splice(74, 1); // frees 06:10 between 06:05 and 06:15
+  assert.deepEqual(slot(narrow), { index: 74, minutes: 370 });
+});
+
 test("findInsertSlot returns null when every slot is taken", () => {
-  const full = Array.from({ length: 96 }, (_, i) => ({ time: h.formatTime(i * 15), temperature: 20 }));
+  const full = Array.from({ length: 288 }, (_, i) => ({ time: h.formatTime(i * 5), temperature: 20 }));
   assert.equal(h.findInsertSlot(full), null);
+});
+
+test("buildUpdateRequest leaves the expected state out when overwriting", () => {
+  const draft = {
+    roomId: "hz_1",
+    scheduleId: "abc",
+    profiles: { SATURDAY: day(["00:00", 18]) },
+    baseline: { SATURDAY: day(["00:00", 19]) },
+  };
+  const request = plain(h.buildUpdateRequest(draft, { overwrite: true }));
+  assert.equal("expected_profiles" in request, false);
+  assert.deepEqual(request.profiles.SATURDAY, day(["00:00", 18]));
+  assert.equal("expected_profiles" in plain(h.buildUpdateRequest(draft)), true);
 });
 
 test("toSegments sorts, skips malformed points and ends at midnight", () => {

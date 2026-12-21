@@ -9,8 +9,15 @@
  * Websocket commands used:
  *   bosch_shc_schedule/rooms                                     -> [room]
  *   bosch_shc_schedule/update   {room_id, schedule_id, profiles,
- *                                expected_profiles}               -> room (admin)
+ *                                expected_profiles?}              -> room (admin)
  *   bosch_shc_schedule/activate {room_id, schedule_id}           -> room (admin)
+ *
+ * Errors are {code, message, translation_placeholders?}; the card words them
+ * itself by `code` (STRINGS, keys ws_<code>), `message` is the fallback.
+ *
+ * There is no subscription: the card reloads the rooms when a state of an
+ * entity of this integration changes (found by platform in hass.entities),
+ * every five minutes while it is attached and visible, and after a failed load.
  *
  * room = {room_id, name, active_schedule_id, has_free_slots,
  *         next_change: {time, temperature} | null,
@@ -31,7 +38,8 @@
   "use strict";
 
   const CARD_TYPE = "bosch-schedule-card";
-  const CARD_VERSION = "0.5.1";
+  const CARD_VERSION = "0.6.0";
+  const INTEGRATION_DOMAIN = "bosch_shc_schedule";
   const DOCUMENTATION_URL = "https://github.com/Mike-F362/hass-bosch-shc-schedule";
 
   const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
@@ -40,17 +48,21 @@
   const HOURS_PER_DAY = 24;
   const MINUTES_PER_DAY = HOURS_PER_DAY * MINUTES_PER_HOUR;
   const MS_PER_MINUTE = 60000;
-  const RASTER_MINUTES = 15;
-  const MINUTE_CHOICES = [0, 15, 30, 45];
+  const MINUTES_PER_QUARTER_HOUR = 15;
+  const MINUTES_PER_HALF_HOUR = 30;
+  const RASTER_MINUTES = 5; // the controller keeps switch points on a 5-minute raster
+  const MINUTE_CHOICES = Array.from({ length: MINUTES_PER_HOUR / RASTER_MINUTES }, (_, step) => step * RASTER_MINUTES);
+  // A new switch point lands on a quarter hour if the gap has one, else on the raster.
+  const INSERT_STEPS_MINUTES = [MINUTES_PER_QUARTER_HOUR, RASTER_MINUTES];
   const MIN_TEMP = 5;
   const MAX_TEMP = 30;
   const TEMP_STEP = 0.5;
   const DEFAULT_TEMP = 20;
   const FLOAT_TOLERANCE = 1e-9;
-  const MINUTES_PER_HALF_HOUR = 30;
   const MAJOR_TICK_HOURS = 6;
   const OVERVIEW_TICK_MINUTES = MINUTES_PER_HALF_HOUR; // axis strokes of a closed tile
-  const EDITOR_TICK_MINUTES = RASTER_MINUTES; // axis strokes wherever schedules are edited
+  // Axis strokes wherever schedules are edited; a stroke per raster step would be unreadable.
+  const EDITOR_TICK_MINUTES = MINUTES_PER_QUARTER_HOUR;
   const LAYOUT_SINGLE = "single";
   const LAYOUT_OVERVIEW = "overview";
   const LAYOUTS = [LAYOUT_SINGLE, LAYOUT_OVERVIEW];
@@ -59,7 +71,17 @@
   const UNAVAILABLE_STATES = ["unavailable", "unknown"];
   const MIN_TILE_WIDTH_RANGE = [240, 1200];
   const REFRESH_MIN_INTERVAL_MS = 10000;
+  const REFRESH_INTERVAL_MS = 5 * MS_PER_MINUTE; // temperatures change without any entity changing
+  const RETRY_DELAYS_MS = [30000, 60000]; // after the first and second failed load; then REFRESH_INTERVAL_MS
+  const ENTITY_SETTLE_MS = 1000; // one coordinator update changes several entities in a row
+  const POINTER_HOLD_MAX_MS = 5000; // a pointer "down" for longer has lost its "up"
+  const SELECT_HOLD_MAX_MS = 30000; // an open select list holds renders back at most this long
+  const RENDER_RETRY_MS = 500; // a held-back render checks again this often (focus events may not come)
   const SUCCESS_NOTICE_MS = 4000;
+  const ERROR_SCHEDULE_CHANGED = "schedule_changed";
+  const ERROR_WRITE_FAILED = "write_failed";
+  const SELECT_OPENING_KEYS = [" ", "Enter", "F4"];
+  const SELECT_CLOSING_KEYS = ["Escape", "Tab"];
   const NBSP = " ";
   const DEGREE = `${NBSP}°C`;
 
@@ -81,7 +103,8 @@
       loading: "Loading schedules…",
       refresh: "Reload schedules",
       retry: "Try again",
-      load_error: "Could not load schedules: {msg}",
+      load_error: "Could not load the heating schedules. {msg} The card tries again on its own.",
+      reload_error: "Could not reload the heating schedules; this is the last known state. {msg}",
       no_rooms: "No rooms with heating schedules found.",
       no_schedules: "This room has no heating schedules.",
       read_only_user: "Read-only: only administrators can edit and activate schedules.",
@@ -92,7 +115,7 @@
       activating: "Activating…",
       activate_dirty: "Save or discard your changes before activating.",
       activated: "Schedule “{schedule}” is now active.",
-      activate_error: "Activation failed: {msg}. Try again.",
+      activate_error: "Activating failed. {msg}",
       cancel: "Cancel",
       close: "Close",
       close_day: "Close {day}",
@@ -104,7 +127,7 @@
       increase_n: "Raise temperature of switch point {n}",
       delete_n: "Delete switch point {n}",
       add_point: "Add switch point",
-      no_room_for_point: "No free 15-minute slot left on this day. Delete or move a switch point first.",
+      no_room_for_point: "No free 5-minute slot left on this day. Delete or move a switch point first.",
       first_fixed: "The first switch point is fixed at 00:00.",
       until: "until {time}",
       copy_to: "Copy this day to",
@@ -122,7 +145,22 @@
       discard_yes: "Yes, discard",
       saved: "Schedule saved.",
       save_invalid: "Cannot save yet: fix the marked errors first.",
-      save_error: "Saving failed: {msg}. Your changes are kept – try again.",
+      save_error: "Saving failed. {msg} Your changes are kept.",
+      write_unconfirmed:
+        "{msg} It is unclear whether your changes arrived. They are kept here, and the card checks again when it reloads.",
+      saved_late: "The controller has taken over your changes after all. Schedule saved.",
+      conflict:
+        "This schedule was changed elsewhere since you opened it, for example in the Bosch app. Your changes are not saved.",
+      conflict_reload: "Reload",
+      conflict_overwrite: "Save anyway",
+      conflict_reload_confirm: "Discard your changes and load the schedule as the controller has it now?",
+      conflict_reload_yes: "Yes, discard and reload",
+      conflict_overwrite_confirm:
+        "Overwrite the schedule on the controller with your version? What was changed elsewhere is lost.",
+      conflict_overwrite_yes: "Yes, overwrite",
+      draft_lost:
+        "The schedule you were editing no longer exists on the controller. Your unsaved changes could not be kept.",
+      draft_restored: "Your unsaved changes to “{schedule}” were restored. Save or discard them.",
       switch_confirm: "Discard the unsaved changes to “{schedule}”?",
       switch_yes: "Discard and switch",
       close_yes: "Discard and close",
@@ -143,11 +181,25 @@
       err_empty: "The day has no switch points. Add one.",
       err_first: "The first switch point must be at 00:00.",
       err_time: "Switch point {n}: invalid time. Pick hour and minute.",
-      err_raster: "Switch point {n}: {time} is not on the 15-minute raster. Pick :00, :15, :30 or :45.",
+      err_raster: "Switch point {n}: {time} is not on the 5-minute raster. Pick a minute in steps of 5.",
       err_order: "Switch point {n}: {time} must be later than {prev}.",
       err_temp_missing: `Switch point {n}: enter a temperature between 5 and 30${DEGREE}.`,
       err_temp_range: `Switch point {n}: {temp}${DEGREE} is outside the allowed 5–⁠30${DEGREE}.`,
       err_temp_step: `Switch point {n}: {temp}${DEGREE} is not allowed; use steps of 0.5${DEGREE}.`,
+      // Errors of the websocket API by code (write_support.py, services.py and Home Assistant's own).
+      ws_not_loaded: "The Bosch SHC Schedules integration is not loaded.",
+      ws_room_not_found: "This room has no heating schedules any more.",
+      ws_schedule_not_found: "This heating schedule no longer exists on the controller.",
+      ws_schedule_read_only: "Predefined schedules cannot be changed.",
+      ws_invalid_schedule: "The schedule breaks the rules of the controller.",
+      ws_schedule_changed: "The schedule was changed elsewhere in the meantime, for example in the Bosch app.",
+      ws_backup_not_found: "The backup was not found.",
+      ws_backup_failed: "Nothing was written because the backup before the write failed.",
+      ws_write_failed: "The controller did not confirm the write.",
+      ws_no_room: "No room was selected.",
+      ws_one_room_only: "A backup can only be restored to exactly one room.",
+      ws_unauthorized: "Only administrators can change and activate schedules.",
+      ws_unknown_command: "Home Assistant does not know the Bosch SHC Schedules integration. Is it set up and started?",
       days_long: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
       days_short: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
       card_name: "Bosch heating schedules",
@@ -171,7 +223,8 @@
       loading: "Heizpläne werden geladen …",
       refresh: "Heizpläne neu laden",
       retry: "Erneut versuchen",
-      load_error: "Heizpläne konnten nicht geladen werden: {msg}",
+      load_error: "Heizpläne konnten nicht geladen werden. {msg} Die Karte versucht es von selbst erneut.",
+      reload_error: "Heizpläne konnten nicht neu geladen werden; zu sehen ist der letzte bekannte Stand. {msg}",
       no_rooms: "Keine Räume mit Heizplänen gefunden.",
       no_schedules: "Dieser Raum hat keine Heizpläne.",
       read_only_user: "Nur lesen: Nur Administratoren können Pläne bearbeiten und aktivieren.",
@@ -182,7 +235,7 @@
       activating: "Wird aktiviert …",
       activate_dirty: "Vor dem Aktivieren speichern oder verwerfen.",
       activated: "Plan „{schedule}“ ist jetzt aktiv.",
-      activate_error: "Aktivieren fehlgeschlagen: {msg}. Versuche es erneut.",
+      activate_error: "Aktivieren fehlgeschlagen. {msg}",
       cancel: "Abbrechen",
       close: "Schließen",
       close_day: "{day} schließen",
@@ -195,7 +248,7 @@
       delete_n: "Schaltpunkt {n} löschen",
       add_point: "Schaltpunkt hinzufügen",
       no_room_for_point:
-        "An diesem Tag ist kein 15-Minuten-Platz mehr frei. Lösche oder verschiebe zuerst einen Schaltpunkt.",
+        "An diesem Tag ist kein 5-Minuten-Platz mehr frei. Lösche oder verschiebe zuerst einen Schaltpunkt.",
       first_fixed: "Der erste Schaltpunkt liegt fest auf 00:00.",
       until: "bis {time}",
       copy_to: "Diesen Tag kopieren nach",
@@ -213,7 +266,22 @@
       discard_yes: "Ja, verwerfen",
       saved: "Plan gespeichert.",
       save_invalid: "Speichern noch nicht möglich: Behebe zuerst die markierten Fehler.",
-      save_error: "Speichern fehlgeschlagen: {msg}. Deine Änderungen bleiben erhalten – versuche es erneut.",
+      save_error: "Speichern fehlgeschlagen. {msg} Deine Änderungen bleiben erhalten.",
+      write_unconfirmed:
+        "{msg} Ob deine Änderungen angekommen sind, ist unklar. Sie bleiben hier erhalten; beim nächsten Neuladen prüft die Karte erneut.",
+      saved_late: "Der Controller hat deine Änderungen doch übernommen. Plan gespeichert.",
+      conflict:
+        "Dieser Plan wurde anderswo geändert, seit du ihn geöffnet hast, zum Beispiel in der Bosch-App. Deine Änderungen sind nicht gespeichert.",
+      conflict_reload: "Neu laden",
+      conflict_overwrite: "Trotzdem speichern",
+      conflict_reload_confirm: "Deine Änderungen verwerfen und den Plan so laden, wie der Controller ihn jetzt hat?",
+      conflict_reload_yes: "Ja, verwerfen und neu laden",
+      conflict_overwrite_confirm:
+        "Den Plan auf dem Controller mit deiner Fassung überschreiben? Was anderswo geändert wurde, geht verloren.",
+      conflict_overwrite_yes: "Ja, überschreiben",
+      draft_lost:
+        "Den Plan, den du bearbeitet hast, gibt es auf dem Controller nicht mehr. Deine ungespeicherten Änderungen konnten nicht erhalten werden.",
+      draft_restored: "Deine ungespeicherten Änderungen an „{schedule}“ wurden wiederhergestellt. Speichere oder verwirf sie.",
       switch_confirm: "Ungespeicherte Änderungen an „{schedule}“ verwerfen?",
       switch_yes: "Verwerfen und wechseln",
       close_yes: "Verwerfen und schließen",
@@ -234,11 +302,24 @@
       err_empty: "Der Tag hat keine Schaltpunkte. Füge einen hinzu.",
       err_first: "Der erste Schaltpunkt muss auf 00:00 liegen.",
       err_time: "Schaltpunkt {n}: ungültige Zeit. Wähle Stunde und Minute.",
-      err_raster: "Schaltpunkt {n}: {time} liegt nicht im 15-Minuten-Raster. Wähle :00, :15, :30 oder :45.",
+      err_raster: "Schaltpunkt {n}: {time} liegt nicht im 5-Minuten-Raster. Wähle eine Minute in 5er-Schritten.",
       err_order: "Schaltpunkt {n}: {time} muss später als {prev} sein.",
       err_temp_missing: `Schaltpunkt {n}: Gib eine Temperatur zwischen 5 und 30${DEGREE} ein.`,
       err_temp_range: `Schaltpunkt {n}: {temp}${DEGREE} liegt außerhalb der erlaubten 5–⁠30${DEGREE}.`,
       err_temp_step: `Schaltpunkt {n}: {temp}${DEGREE} ist nicht erlaubt; nur Schritte von 0,5${DEGREE}.`,
+      ws_not_loaded: "Die Integration Bosch SHC Heizpläne ist nicht geladen.",
+      ws_room_not_found: "Dieser Raum hat keine Heizpläne mehr.",
+      ws_schedule_not_found: "Diesen Heizplan gibt es auf dem Controller nicht mehr.",
+      ws_schedule_read_only: "Vordefinierte Pläne können nicht geändert werden.",
+      ws_invalid_schedule: "Der Plan verstößt gegen die Regeln des Controllers.",
+      ws_schedule_changed: "Der Plan wurde inzwischen anderswo geändert, zum Beispiel in der Bosch-App.",
+      ws_backup_not_found: "Die Sicherung wurde nicht gefunden.",
+      ws_backup_failed: "Es wurde nichts geschrieben, weil die Sicherung vor dem Schreiben fehlgeschlagen ist.",
+      ws_write_failed: "Der Controller hat das Schreiben nicht bestätigt.",
+      ws_no_room: "Es wurde kein Raum gewählt.",
+      ws_one_room_only: "Eine Sicherung kann nur in genau einen Raum zurückgespielt werden.",
+      ws_unauthorized: "Nur Administratoren können Pläne ändern und aktivieren.",
+      ws_unknown_command: "Home Assistant kennt die Integration Bosch SHC Heizpläne nicht. Ist sie eingerichtet und gestartet?",
       days_long: ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"],
       days_short: ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"],
       card_name: "Bosch-Heizpläne",
@@ -393,6 +474,64 @@
     return err.message || err.code || err.error || JSON.stringify(err);
   }
 
+  /** The `code` of a websocket error, or null (connection loss and bugs carry none). */
+  function errorCode(err) {
+    return err && typeof err === "object" && typeof err.code === "string" ? err.code : null;
+  }
+
+  function asSentence(text) {
+    const trimmed = String(text).trim();
+    return /[.!?…)]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+  }
+
+  /**
+   * A websocket error as a sentence in the card's language. Known codes are
+   * worded by the card; the server's (English) message is the fallback, and
+   * its `error` placeholder - the text of the underlying exception - is only
+   * appended as a detail.
+   */
+  function errorText(err, language) {
+    const strings = STRINGS[pickLanguage(language)];
+    const code = errorCode(err);
+    const known = code !== null ? strings[`ws_${code}`] : undefined;
+    if (typeof known !== "string") return asSentence(errorMessage(err));
+    const placeholders = err.translation_placeholders;
+    const detail = placeholders && typeof placeholders.error === "string" ? placeholders.error.trim() : "";
+    return detail ? `${known} (${detail})` : known;
+  }
+
+  /**
+   * Whether a re-render has to wait. Replacing the markup would discard text
+   * typed into the focused field but not committed yet, close an open select,
+   * or - between pointer down and up - swallow the click. After a user action
+   * (`forced`) the card has to show the result and only waits for the pointer.
+   */
+  function shouldDeferRender({ forced, pointerDown, pendingText, selectOpen }) {
+    if (pointerDown) return true;
+    if (forced) return false;
+    return Boolean(pendingText || selectOpen);
+  }
+
+  /** Delay until the next automatic load: five minutes, sooner after a failed one. */
+  function nextLoadDelay(failures) {
+    if (failures <= 0) return REFRESH_INTERVAL_MS;
+    return RETRY_DELAYS_MS[failures - 1] ?? REFRESH_INTERVAL_MS;
+  }
+
+  /**
+   * Ids of this integration's entities, taken from the registry by platform:
+   * a user may rename the entity ids, the platform stays.
+   */
+  function integrationEntityIds(entities) {
+    return Object.keys(entities || {})
+      .filter((entityId) => entities[entityId] && entities[entityId].platform === INTEGRATION_DOMAIN)
+      .sort();
+  }
+
+  function sameJson(a, b) {
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+
   // ------------------------------------------------------ time and numbers
 
   /** Parse "HH:MM" into minutes after midnight, or null when malformed. */
@@ -502,16 +641,18 @@
   /**
    * Websocket request that saves a draft. ``expected_profiles`` is the state
    * the draft started from, so the server refuses the write if the schedule
-   * was changed elsewhere (e.g. in the Bosch app) in the meantime.
+   * was changed elsewhere (e.g. in the Bosch app) in the meantime. With
+   * `overwrite` it is left out: the user decided to replace whatever is there.
    */
-  function buildUpdateRequest(draft) {
-    return {
-      type: "bosch_shc_schedule/update",
+  function buildUpdateRequest(draft, { overwrite = false } = {}) {
+    const request = {
+      type: `${INTEGRATION_DOMAIN}/update`,
       room_id: draft.roomId,
       schedule_id: draft.scheduleId,
       profiles: normalizeProfiles(draft.profiles),
-      expected_profiles: normalizeProfiles(draft.baseline),
     };
+    if (!overwrite) request.expected_profiles = normalizeProfiles(draft.baseline);
+    return request;
   }
 
   /** Rooms the overview shows as tiles: only those with heating schedules. */
@@ -627,7 +768,7 @@
 
   /**
    * Check one day the way the backend does: first point at 00:00, times
-   * strictly ascending on the 15-minute raster, temperatures 5-30 °C in 0.5
+   * strictly ascending on the 5-minute raster, temperatures 5-30 °C in 0.5
    * steps. Returns [{index, field, code, params}]; index -1 concerns the day.
    */
   function findDayProblems(points) {
@@ -675,15 +816,26 @@
     return largest;
   }
 
-  /** Where a new switch point goes: halfway into the largest gap, on the raster. */
+  /** Minute about halfway into `gap` that is a multiple of `step`, or null if the gap has none. */
+  function middleOfGap(gap, step) {
+    const first = Math.ceil(gap.start / step) * step;
+    const halfway = first + Math.floor((gap.end - first) / 2 / step) * step;
+    const minutes = halfway > gap.start ? halfway : first + step;
+    return minutes > gap.start && minutes < gap.end ? minutes : null;
+  }
+
+  /**
+   * Where a new switch point goes: halfway into the largest gap, on a quarter
+   * hour if the gap has one, else on the 5-minute raster.
+   */
   function findInsertSlot(points) {
     const gap = findLargestGap(points);
     if (!gap) return null;
-    const firstOnRaster = Math.ceil(gap.start / RASTER_MINUTES) * RASTER_MINUTES;
-    const halfway = firstOnRaster + Math.floor((gap.end - firstOnRaster) / 2 / RASTER_MINUTES) * RASTER_MINUTES;
-    const minutes = halfway > gap.start ? halfway : firstOnRaster + RASTER_MINUTES;
-    if (minutes <= gap.start || minutes >= gap.end) return null;
-    return { index: gap.index + 1, minutes };
+    for (const step of INSERT_STEPS_MINUTES) {
+      const minutes = middleOfGap(gap, step);
+      if (minutes !== null) return { index: gap.index + 1, minutes };
+    }
+    return null;
   }
 
   // ----------------------------------------------------------------- colors
@@ -724,8 +876,12 @@
 
   // ------------------------------------------------------------------ styles
 
+  // Touch targets are at least --bsc-target (40 px). Text that carries meaning
+  // uses --primary-text-color: --primary-color, --warning-color and
+  // --success-color of the default light theme stay below 4.5:1 on white, so
+  // they only mark (underline, dot, border).
   const STYLES = `
-    :host { display: block; touch-action: manipulation; }
+    :host { display: block; touch-action: manipulation; --bsc-target: 40px; }
     ha-card {
       display: block;
       background: var(--ha-card-background, var(--card-background-color, #fff));
@@ -740,10 +896,10 @@
       position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
       clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
     }
-    .header { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+    .header { display: flex; align-items: center; gap: 8px; min-height: var(--bsc-target); }
     .title { flex: 1; min-width: 0; margin: 0; font-size: 1.25em; font-weight: 500; line-height: 1.3; text-wrap: balance; }
     button {
-      font: inherit; cursor: pointer; border-radius: 8px; padding: 6px 12px; min-height: 36px;
+      font: inherit; cursor: pointer; border-radius: 8px; padding: 6px 12px; min-height: var(--bsc-target);
       border: 1px solid var(--divider-color, #ccc); background: transparent; color: var(--primary-text-color);
       -webkit-tap-highlight-color: transparent;
     }
@@ -754,12 +910,14 @@
       color: var(--text-primary-color, #fff); font-weight: 500;
     }
     button.primary:hover:not(:disabled) { background: var(--primary-color, #03a9f4); filter: brightness(1.1); }
-    button.danger { color: var(--error-color, #db4437); border-color: var(--error-color, #db4437); }
+    button.danger { border-color: var(--error-color, #db4437); box-shadow: inset 0 0 0 1px var(--error-color, #db4437); }
     button.icon {
-      width: 36px; height: 36px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+      width: var(--bsc-target); height: var(--bsc-target); padding: 0;
+      display: inline-flex; align-items: center; justify-content: center;
       border-color: transparent; font-size: 1.15em; line-height: 1; flex: none;
     }
-    button.ghost { border-color: transparent; color: var(--primary-color); }
+    button.ghost { border-color: transparent; }
+    button.ghost [aria-hidden="true"] { color: var(--primary-color, #03a9f4); }
     button:focus-visible, select:focus-visible, input:focus-visible {
       outline: 2px solid var(--primary-color, #03a9f4); outline-offset: 1px;
     }
@@ -769,7 +927,7 @@
       font: inherit; color: var(--primary-text-color, #212121);
       background-color: var(--secondary-background-color, var(--card-background-color, #fff));
       border: 1px solid var(--divider-color, #ccc); border-radius: 8px;
-      min-height: 36px; padding: 4px 8px; box-sizing: border-box; font-variant-numeric: tabular-nums;
+      min-height: var(--bsc-target); padding: 4px 8px; box-sizing: border-box; font-variant-numeric: tabular-nums;
     }
     select:disabled { opacity: 0.6; }
     select[aria-invalid="true"], input[aria-invalid="true"] { border-color: var(--error-color, #db4437); }
@@ -783,7 +941,8 @@
       padding: 2px 8px; border-radius: 999px; border: 1px solid var(--divider-color, #ccc);
       color: var(--secondary-text-color, #727272); white-space: nowrap;
     }
-    .badge.active { color: var(--success-color, #43a047); border-color: var(--success-color, #43a047); }
+    .badge.active { color: var(--primary-text-color, #212121); border-color: var(--success-color, #43a047); }
+    .badge.active [aria-hidden="true"] { color: var(--success-color, #43a047); }
     .status .spacer { flex: 1; }
     .info { margin-top: 6px; font-size: 0.9em; color: var(--secondary-text-color, #727272); line-height: 1.5; }
     .info strong { color: var(--primary-text-color); font-weight: 500; font-variant-numeric: tabular-nums; }
@@ -819,19 +978,24 @@
     .axis .tk.half { height: 3px; }
     .axis .tk.quarter { height: 2px; opacity: 0.25; }
     button.day-row {
-      display: flex; align-items: center; gap: 6px; width: 100%; min-height: 0; padding: 3px 0;
+      display: flex; align-items: center; gap: 6px; width: 100%; min-height: var(--bsc-target); padding: 5px 0;
       border: 0; border-radius: 6px; background: none; text-align: left; color: inherit;
     }
     button.day-row:hover:not(:disabled) { background: none; }
     button.day-row:hover .bar { filter: brightness(1.05); }
+    button.day-row:disabled { opacity: 1; }
     .day-label {
       width: 24px; flex: none; font-size: 0.85em; font-weight: 500;
       color: var(--secondary-text-color, #727272);
     }
-    .day-row.today .day-label { color: var(--primary-color, #03a9f4); }
+    .day-row.today .day-label {
+      color: var(--primary-text-color, #212121); font-weight: 700;
+      text-decoration: underline 2px var(--primary-color, #03a9f4); text-underline-offset: 3px;
+    }
     .day-row.selected .day-label { color: var(--primary-text-color); }
     .bar {
-      position: relative; display: block; flex: 1; height: 28px; border-radius: 6px; overflow: hidden;
+      /* isolation: the layers inside a bar must not rise above the sticky footer */
+      position: relative; isolation: isolate; display: block; flex: 1; height: 30px; border-radius: 6px; overflow: hidden;
       background: var(--secondary-background-color, rgba(127,127,127,0.15));
     }
     .day-row.selected .bar { box-shadow: 0 0 0 2px var(--primary-color, #03a9f4); }
@@ -880,20 +1044,21 @@
     .time { display: inline-flex; align-items: center; gap: 2px; flex: none; width: 100px; }
     .time select { padding: 4px 2px 4px 6px; flex: 1; min-width: 0; }
     .time .fixed {
-      display: inline-block; padding: 0 8px; line-height: 36px;
+      display: inline-block; padding: 0 8px; line-height: var(--bsc-target);
       color: var(--secondary-text-color, #727272); font-variant-numeric: tabular-nums;
     }
     .temp { display: inline-flex; align-items: center; gap: 2px; flex: none; }
     .temp input { width: 60px; text-align: right; padding: 4px 6px; }
     .temp .unit { font-size: 0.85em; color: var(--secondary-text-color, #727272); margin-left: 2px; }
-    .temp button.icon { width: 32px; height: 32px; min-height: 32px; border-color: var(--divider-color, #ccc); }
+    .temp button.icon { border-color: var(--divider-color, #ccc); }
     .point .grow { flex: 1; min-width: 0; }
     .point .until { font-size: 0.8em; color: var(--secondary-text-color, #727272); white-space: nowrap; }
     .point button.delete { color: var(--error-color, #db4437); }
-    .point .icon-spacer { width: 36px; flex: none; }
+    .point .icon-spacer { width: var(--bsc-target); flex: none; }
     .point.read-only { gap: 10px; font-variant-numeric: tabular-nums; }
     .point.read-only .start { min-width: 44px; }
-    .errors { margin: 8px 0 0; padding: 0 0 0 18px; color: var(--error-color, #db4437); font-size: 0.85em; line-height: 1.4; }
+    .errors { margin: 8px 0 0; padding: 0 0 0 18px; font-size: 0.85em; line-height: 1.4; }
+    .errors li::marker { color: var(--error-color, #db4437); }
     .editor .add { margin-top: 8px; }
     .note { font-size: 0.8em; color: var(--secondary-text-color, #727272); margin-top: 6px; }
     .copy {
@@ -908,10 +1073,10 @@
     .chip {
       display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
       border: 1px solid var(--divider-color, #ccc); font-size: 0.85em; cursor: pointer; user-select: none;
-      min-height: 32px; box-sizing: border-box;
+      min-height: var(--bsc-target); min-width: var(--bsc-target); box-sizing: border-box;
     }
     .chip:hover { background: var(--secondary-background-color, rgba(127,127,127,0.12)); }
-    .chip input { margin: 0; accent-color: var(--primary-color, #03a9f4); }
+    .chip input { margin: 0; width: 18px; height: 18px; accent-color: var(--primary-color, #03a9f4); }
     .copy .actions { display: flex; gap: 8px; margin-top: 8px; }
     .footer {
       position: sticky; bottom: 0; z-index: 1; margin: 12px -16px -16px; padding: 10px 16px 12px;
@@ -920,7 +1085,8 @@
       border-radius: 0 0 var(--ha-card-border-radius, 12px) var(--ha-card-border-radius, 12px);
     }
     .footer .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .footer .unsaved { flex: 1 1 140px; font-weight: 500; color: var(--warning-color, #ffa600); }
+    .footer .unsaved { flex: 1 1 140px; font-weight: 500; color: var(--primary-text-color, #212121); }
+    .footer .unsaved .mark { color: var(--warning-color, #ffa600); }
     .footer .actions { display: flex; gap: 8px; }
     .footer .errors { margin-bottom: 8px; }
     .loading { padding: 16px 0; color: var(--secondary-text-color, #727272); }
@@ -940,7 +1106,7 @@
       box-shadow: var(--ha-card-box-shadow, none);
     }
     .tile.expanded { border-color: var(--primary-color, #03a9f4); box-shadow: 0 0 0 1px var(--primary-color, #03a9f4); }
-    .tile-head { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+    .tile-head { display: flex; align-items: center; gap: 8px; min-height: var(--bsc-target); }
     .tile-title {
       flex: 1; min-width: 0; margin: 0; font-size: 1.1em; font-weight: 500; line-height: 1.3;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -958,9 +1124,9 @@
       border-radius: 0 0 var(--ha-card-border-radius, 12px) var(--ha-card-border-radius, 12px);
     }
     .tile .pickers { grid-template-columns: minmax(0, 1fr); }
-    div.day-row { display: flex; align-items: center; gap: 6px; padding: 3px 0; cursor: pointer; }
-    div.day-row:hover .bar { filter: brightness(1.05); }
-    .climate-tile { cursor: pointer; }
+    /* The details button stretches over its tile: tap anywhere, one tab stop. */
+    .climate-tile { position: relative; cursor: pointer; }
+    .climate-tile button.stretch::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
     .climate-tile .note { margin-top: 6px; }
     @container (max-width: 480px) {
       .point .until { display: none; }
@@ -971,6 +1137,18 @@
       .editor { margin-left: 0; padding: 8px; }
       .point { gap: 4px; }
       .temp input { width: 52px; }
+    }
+    /* Narrow column: time and delete button above, temperature below. */
+    @container (max-width: 380px) {
+      .point.editable {
+        display: grid; grid-template-columns: 8px auto 1fr auto; row-gap: 4px;
+        grid-template-areas: "swatch time . action" "swatch temp temp temp";
+      }
+      .point.editable .swatch { grid-area: swatch; height: auto; align-self: stretch; }
+      .point.editable .time { grid-area: time; }
+      .point.editable .temp { grid-area: temp; }
+      .point.editable > button.delete, .point.editable .icon-spacer { grid-area: action; }
+      .point.editable .grow { display: none; }
     }
   `;
 
@@ -987,6 +1165,11 @@
     "copy-all"() { this._toggleAllCopyTargets(); },
     "copy"() { this._copyDay(); },
     "save"() { this._save(); },
+    "conflict-reload"() { this._askConflict("reload"); },
+    "conflict-overwrite"() { this._askConflict("overwrite"); },
+    "conflict-cancel"() { this._cancelConflict(); },
+    "conflict-reload-yes"() { this._discardAndReload(); },
+    "conflict-overwrite-yes"() { this._overwrite(); },
     "discard"() { this._askDiscard(); },
     "discard-yes"() { this._discard(); },
     "discard-no"() { this._cancelDiscard(); },
@@ -1011,6 +1194,20 @@
     "copy-target"(el) { this._setCopyTarget(el.dataset.day, el.checked); },
   };
 
+  // ------------------------------------------------ drafts of removed cards
+
+  // Lovelace does not keep its card elements for good: it builds them anew
+  // whenever it gets a new dashboard configuration - which it also fetches
+  // after every reconnect to Home Assistant - and when the user returns to
+  // most dashboards from another page. A card that is detached with unsaved
+  // changes therefore parks them here, and a new card with the same
+  // configuration takes them over. Lives as long as the page.
+  const parkedDrafts = new Map(); // key -> {configKey, roomId, scheduleId, profiles, baseline, editDay, tileOpen}
+
+  function parkedDraftKey(configKey, roomId, scheduleId) {
+    return [configKey, roomId, scheduleId].join("|");
+  }
+
   // -------------------------------------------------------------------- card
 
   class BoschScheduleCard extends HTMLElement {
@@ -1026,15 +1223,29 @@
 
       this._rooms = null; // null until the first successful load
       this._loading = false;
+      this._loadPromise = null; // the load in flight
+      this._loadAgain = false; // something changed while it was in flight
       this._loadError = null;
+      this._loadFailures = 0; // failed loads in a row
       this._lastFetch = 0;
+      this._reloadTimer = null; // the next automatic load
+      this._reloadDueAt = 0;
+      this._entitiesSeen = null; // hass.entities the entity ids below were taken from
+      this._ownEntityIds = []; // entities of this integration
+      this._ownStates = null; // their state objects at the last hass update
 
       this._roomId = null;
       this._scheduleId = null;
       this._tileOpen = false; // overview: the tile of _roomId is open for editing
       this._extraClimates = []; // overview: [{entity, name, note}] from extra_climates
       this._extraStates = []; // their state objects at the last render check
-      this._draft = null; // {roomId, scheduleId, profiles} while editing
+      // While editing: {roomId, scheduleId, profiles, baseline, conflict, unconfirmed}.
+      // `baseline` is the server state the draft started from. `conflict`
+      // ("choose" | "reload" | "overwrite") is set once the server refused the
+      // draft because the schedule changed elsewhere; `unconfirmed` after a
+      // write whose outcome is unknown.
+      this._draft = null;
+      this._parkedDraftChecked = false;
       this._editDay = null;
       this._copyTargets = new Set();
 
@@ -1052,18 +1263,37 @@
       this._announcedNotice = null;
       this._pendingFocus = null;
       this._renderTimer = null;
+      this._renderForced = false; // a user action waits for its result
+      this._renderWaiting = false; // a render was held back, see shouldDeferRender
       this._renderedMinute = -1;
+      this._pointerDownAt = null; // time of a pointer press inside the card, until its release
+      this._selectOpenedAt = null; // a select was opened then and has neither changed nor lost focus since
 
       this._onVisibilityChange = () => {
-        if (document.visibilityState === "visible") this._refreshIfStale();
+        if (document.visibilityState !== "visible") {
+          this._clearReloadTimer();
+          return;
+        }
+        if (!this._refreshIfStale()) this._planReload(nextLoadDelay(this._loadFailures));
       };
       this._onBeforeUnload = (ev) => {
         if (!this._isDirty()) return;
         ev.preventDefault();
         ev.returnValue = ""; // required by some browsers to show the prompt
       };
-      this.shadowRoot.addEventListener("click", (ev) => this._dispatch(CLICK_HANDLERS, ev));
-      this.shadowRoot.addEventListener("change", (ev) => this._dispatch(CHANGE_HANDLERS, ev));
+      this._onPointerEnd = () => this._releasePointer();
+      const root = this.shadowRoot;
+      root.addEventListener("click", (ev) => this._dispatch(CLICK_HANDLERS, ev));
+      root.addEventListener("change", (ev) => {
+        this._selectOpenedAt = null;
+        this._dispatch(CHANGE_HANDLERS, ev);
+      });
+      root.addEventListener("pointerdown", (ev) => this._onPointerDown(ev));
+      root.addEventListener("keydown", (ev) => this._onKeyDown(ev));
+      root.addEventListener("focusout", () => {
+        this._selectOpenedAt = null;
+        this._resumeRender();
+      });
     }
 
     // ---- Lovelace API
@@ -1089,7 +1319,11 @@
       this._hass = hass;
       const userOrLocaleChanged = this._applyUserAndLocale(hass);
       const extraChanged = this._extraClimatesChanged(hass);
+      // Cheap on purpose - this runs on every state change in Home Assistant:
+      // identity comparisons only, no rendering and no websocket call per call.
+      const ownChanged = this._ownEntitiesChanged(hass); // always: keeps the baseline current
       if (this._rooms === null && !this._loading && !this._loadError && hass) this._loadRooms();
+      else if (ownChanged && this._rooms !== null) this._reloadSoon();
       if (isFirst || userOrLocaleChanged || extraChanged || this._nowMarkerIsStale()) this._scheduleRender();
     }
 
@@ -1108,13 +1342,29 @@
     connectedCallback() {
       document.addEventListener("visibilitychange", this._onVisibilityChange);
       window.addEventListener("beforeunload", this._onBeforeUnload);
-      if (this._hass && this._rooms !== null) this._refreshIfStale();
+      window.addEventListener("pointerup", this._onPointerEnd);
+      window.addEventListener("pointercancel", this._onPointerEnd);
+      this._unparkOwnDraft();
+      const started = this._hass && this._rooms !== null && this._refreshIfStale();
+      if (!started) this._planReload(nextLoadDelay(this._loadFailures));
       this._scheduleRender();
     }
 
     disconnectedCallback() {
       document.removeEventListener("visibilitychange", this._onVisibilityChange);
       window.removeEventListener("beforeunload", this._onBeforeUnload);
+      window.removeEventListener("pointerup", this._onPointerEnd);
+      window.removeEventListener("pointercancel", this._onPointerEnd);
+      this._clearReloadTimer();
+      clearTimeout(this._renderTimer);
+      this._renderTimer = null;
+      this._pointerDownAt = null;
+      this._selectOpenedAt = null;
+      // A success notice would outlive its timer; it is stale when the card returns.
+      if (this._notice && this._notice.kind === "success") this._clearNotice();
+      else clearTimeout(this._noticeTimer);
+      // Lovelace may create a new card instead of attaching this one again.
+      this._parkDraft();
     }
 
     _isOverview() {
@@ -1128,6 +1378,37 @@
       const changed =
         states.length !== this._extraStates.length || states.some((state, index) => state !== this._extraStates[index]);
       this._extraStates = states;
+      return changed;
+    }
+
+    /**
+     * Cheap check in the hass setter: did an entity of this integration change
+     * its state? Home Assistant keeps the state object of an unchanged entity,
+     * so identity tells. The entity ids are read from the registry by platform
+     * and only again when Home Assistant replaces hass.entities.
+     */
+    _ownEntitiesChanged(hass) {
+      if (!hass || !hass.states) return false;
+      let changed = false;
+      if (hass.entities !== this._entitiesSeen) {
+        const ids = integrationEntityIds(hass.entities);
+        // An entity appearing or going (a room gained or lost its schedules) counts too.
+        changed = this._entitiesSeen !== null && !sameJson(ids, this._ownEntityIds);
+        this._entitiesSeen = hass.entities;
+        this._ownEntityIds = ids;
+        this._ownStates = null;
+      }
+      const ids = this._ownEntityIds;
+      if (this._ownStates === null) {
+        this._ownStates = ids.map((entityId) => hass.states[entityId]);
+        return changed;
+      }
+      for (let index = 0; index < ids.length; index++) {
+        const state = hass.states[ids[index]];
+        if (state === this._ownStates[index]) continue;
+        this._ownStates[index] = state;
+        changed = true;
+      }
       return changed;
     }
 
@@ -1189,30 +1470,109 @@
 
     // ---- data loading
 
+    /** Reload in the background if the last load is old enough; returns whether it did. */
     _refreshIfStale() {
-      if (!this._hass || this._loading || this._busy) return;
-      if (Date.now() - this._lastFetch < REFRESH_MIN_INTERVAL_MS) return;
-      this._loadRooms();
+      if (!this._hass || this._loading || this._busy) return false;
+      if (Date.now() - this._lastFetch < REFRESH_MIN_INTERVAL_MS) return false;
+      this._loadRooms({ background: true });
+      return true;
     }
 
-    async _loadRooms() {
-      if (!this._hass || this._loading) return;
+    /** Automatic loads only run for a card that is on screen. */
+    _canAutoLoad() {
+      return Boolean(this._hass) && this.isConnected && document.visibilityState === "visible";
+    }
+
+    /** Arrange the next automatic load in `delay` ms, unless an earlier one is due anyway. */
+    _planReload(delay) {
+      if (!this._canAutoLoad()) return;
+      const dueAt = Date.now() + delay;
+      if (this._reloadTimer !== null && this._reloadDueAt <= dueAt) return;
+      this._clearReloadTimer();
+      this._reloadDueAt = dueAt;
+      this._reloadTimer = setTimeout(() => {
+        this._reloadTimer = null;
+        if (!this._canAutoLoad()) return;
+        if (this._busy) this._planReload(REFRESH_MIN_INTERVAL_MS); // the write in flight returns the room itself
+        else this._loadRooms({ background: true });
+      }, delay);
+    }
+
+    _clearReloadTimer() {
+      clearTimeout(this._reloadTimer);
+      this._reloadTimer = null;
+    }
+
+    /** An entity of the integration changed: reload once it settled, keeping the minimum distance. */
+    _reloadSoon() {
+      if (this._loading) {
+        this._loadAgain = true; // the load in flight may have been answered before the change
+        return;
+      }
+      const untilAllowed = this._lastFetch + REFRESH_MIN_INTERVAL_MS - Date.now();
+      this._planReload(Math.max(ENTITY_SETTLE_MS, untilAllowed));
+    }
+
+    /**
+     * Load all rooms. A `background` load (automatic refresh, retry) changes
+     * nothing on screen while it runs and renders only if it brought something
+     * new. A draft with unsaved changes stays as it is in either case.
+     * Resolves when the load is done; never rejects.
+     */
+    _loadRooms({ background = false } = {}) {
+      if (!this._hass) return Promise.resolve();
+      if (!this._loadPromise) {
+        this._loadPromise = this._fetchRooms(background).finally(() => {
+          this._loadPromise = null;
+        });
+      }
+      return this._loadPromise;
+    }
+
+    async _fetchRooms(background) {
+      this._clearReloadTimer();
       this._loading = true;
-      this._loadError = null;
-      this._scheduleRender();
+      const shownBefore = JSON.stringify([this._rooms, this._loadError, this._notice]);
+      if (!background) {
+        this._loadError = null;
+        this._scheduleRender();
+      }
       try {
-        const rooms = await this._hass.callWS({ type: "bosch_shc_schedule/rooms" });
+        const rooms = await this._hass.callWS({ type: `${INTEGRATION_DOMAIN}/rooms` });
         if (!Array.isArray(rooms)) throw new Error("unexpected response");
         this._rooms = rooms;
+        this._loadError = null;
+        this._loadFailures = 0;
+        if (this._notice && this._notice.reloadFailed) this._clearNotice();
         this._ensureSelection();
+        this._restoreParkedDraft();
+        this._confirmLateWrite();
       } catch (err) {
-        if (this._rooms === null) this._loadError = errorMessage(err);
-        else this._setNotice("error", fillTemplate(this._strings.load_error, { msg: errorMessage(err) }), "top");
+        this._loadFailures += 1;
+        this._reportLoadError(err, background);
       } finally {
         this._loading = false;
         this._lastFetch = Date.now();
-        this._scheduleRender();
+        if (this._loadAgain) this._planReload(REFRESH_MIN_INTERVAL_MS);
+        this._loadAgain = false;
+        this._planReload(nextLoadDelay(this._loadFailures));
+        const changed = JSON.stringify([this._rooms, this._loadError, this._notice]) !== shownBefore;
+        if (!background || changed) this._scheduleRender();
       }
+    }
+
+    _reportLoadError(err, background) {
+      const msg = errorText(err, this._lang);
+      if (this._rooms === null) {
+        this._loadError = msg;
+        return;
+      }
+      // The last known state stays on screen. A background load says so once
+      // per run of failures, and never over a message the user still has to read.
+      const quiet = this._loadFailures > 1 || this._busy || (this._notice && this._notice.kind !== "success");
+      if (background && quiet) return;
+      this._setNotice("error", fillTemplate(this._strings.reload_error, { msg }), "top");
+      this._notice.reloadFailed = true; // cleared by the next load that works
     }
 
     _replaceRoom(room) {
@@ -1272,11 +1632,13 @@
       this._scheduleId = preferred ? preferred.id : null;
     }
 
+    /** Drop a draft whose schedule is gone; unsaved changes do not vanish without a word. */
     _dropStaleDraft() {
-      if (this._draft && !this._hasDraft()) {
-        this._draft = null;
-        this._editDay = null;
-      }
+      const draft = this._draft;
+      if (!draft || this._hasDraft()) return;
+      this._draft = null;
+      this._editDay = null;
+      if (!sameJson(draft.profiles, draft.baseline)) this._setNotice("error", this._strings.draft_lost, "top");
     }
 
     _requestSelect(roomId, scheduleId, source) {
@@ -1400,6 +1762,8 @@
           scheduleId: this._scheduleId,
           profiles: this._serverProfiles(),
           baseline: this._serverProfiles(),
+          conflict: null,
+          unconfirmed: false,
         };
       }
       return this._draft.profiles;
@@ -1422,6 +1786,79 @@
         if (problems.length) return { day, problem: problems[0] };
       }
       return null;
+    }
+
+    /**
+     * After a write of unknown outcome: once a load shows the controller
+     * holding exactly the draft, the write did arrive. Returns whether it did.
+     */
+    _confirmLateWrite() {
+      const draft = this._draft;
+      // While a write is in flight, its own error handling compares (_handleSaveError).
+      if (this._busy || !draft || !draft.unconfirmed || !this._hasDraft() || this._isDirty()) return false;
+      this._draft = null;
+      this._setNotice("success", this._strings.saved_late, "bottom");
+      return true;
+    }
+
+    // ---- drafts across re-created cards (see parkedDrafts)
+
+    _configKey() {
+      return JSON.stringify(this._config);
+    }
+
+    /** Leave unsaved changes behind for a card that replaces this one. */
+    _parkDraft() {
+      if (!this._isDirty()) return;
+      const { roomId, scheduleId, profiles, baseline } = this._draft;
+      const configKey = this._configKey();
+      parkedDrafts.set(parkedDraftKey(configKey, roomId, scheduleId), {
+        configKey,
+        roomId,
+        scheduleId,
+        profiles: normalizeProfiles(profiles),
+        baseline: normalizeProfiles(baseline),
+        editDay: this._editDay,
+        tileOpen: this._tileOpen,
+      });
+    }
+
+    /** This card is back itself and still holds its draft. */
+    _unparkOwnDraft() {
+      if (this._draft) parkedDrafts.delete(parkedDraftKey(this._configKey(), this._draft.roomId, this._draft.scheduleId));
+    }
+
+    /**
+     * Once, after the first load of a new card: take over the unsaved changes
+     * its predecessor left behind, and say so. The baseline comes along, so a
+     * change made elsewhere in the meantime still ends in the conflict message.
+     */
+    _restoreParkedDraft() {
+      if (this._parkedDraftChecked) return;
+      this._parkedDraftChecked = true;
+      if (this._draft || !this._isAdmin) return;
+      const configKey = this._configKey();
+      const parked = [...parkedDrafts.entries()].reverse().find(([, entry]) => entry.configKey === configKey);
+      if (!parked) return;
+      const [key, entry] = parked;
+      parkedDrafts.delete(key);
+      const room = this._findRoom(entry.roomId);
+      const schedule = room && (room.schedules || []).find((item) => item.id === entry.scheduleId);
+      if (!schedule || schedule.type === SYSTEM_SCHEDULE_TYPE) return;
+      if (sameJson(entry.profiles, normalizeProfiles(schedule.profiles))) return; // nothing left to save
+      this._applySelect(entry.roomId, entry.scheduleId);
+      this._draft = {
+        roomId: entry.roomId,
+        scheduleId: entry.scheduleId,
+        profiles: entry.profiles,
+        baseline: entry.baseline,
+        conflict: null,
+        unconfirmed: false,
+      };
+      this._editDay = entry.editDay;
+      this._tileOpen = this._isOverview() && entry.tileOpen;
+      const text = fillTemplate(this._strings.draft_restored, { schedule: this._scheduleName(schedule) });
+      this._setNotice("info", text, "top");
     }
 
     // ---- notices
@@ -1549,26 +1986,90 @@
 
     // ---- save, discard, activate
 
-    async _save() {
+    async _save({ overwrite = false } = {}) {
       if (!this._isDirty() || this._busy || !this._canEdit()) return;
       const firstProblem = this._firstDraftProblem();
       if (firstProblem) {
         this._revealProblem(firstProblem);
         return;
       }
-      const request = buildUpdateRequest(this._draft);
+      const draft = this._draft;
+      const request = buildUpdateRequest(draft, { overwrite });
       await this._runBusy("save", async () => {
         try {
           const room = await this._hass.callWS(request);
-          if (this._roomId === request.room_id && this._scheduleId === request.schedule_id) this._draft = null;
+          if (this._draft === draft) this._draft = null;
           this._replaceRoom(room);
-          this._setNotice("success", this._strings.saved, "bottom");
-          this._pendingFocus = [`day-${this._editDay}`, "select-schedule"];
+          this._reportSaved();
         } catch (err) {
-          this._setNotice("error", fillTemplate(this._strings.save_error, { msg: errorMessage(err) }), "bottom");
-          this._pendingFocus = ["save"];
+          await this._handleSaveError(err, draft);
         }
       });
+    }
+
+    _reportSaved() {
+      this._setNotice("success", this._strings.saved, "bottom");
+      this._pendingFocus = [`day-${this._editDay}`, "select-schedule"];
+    }
+
+    /**
+     * A refused or failed write. Two codes do not tell what the controller
+     * holds now: `schedule_changed` (someone changed the schedule - or an
+     * earlier write of this very draft arrived after all) and `write_failed`
+     * (the controller may have taken the write before the error). So look
+     * first: if the controller holds the draft, it is saved. Otherwise a
+     * conflict leads to "reload" or "save anyway", and a failed write keeps
+     * the draft without promising that a retry will work.
+     */
+    async _handleSaveError(err, draft) {
+      const strings = this._strings;
+      const code = errorCode(err);
+      if (code === ERROR_SCHEDULE_CHANGED || code === ERROR_WRITE_FAILED) {
+        await this._loadRooms({ background: true });
+        if (this._draft !== draft) return; // its schedule is gone; _dropStaleDraft said so
+        if (!this._isDirty()) {
+          this._draft = null;
+          this._reportSaved();
+          return;
+        }
+      }
+      if (code === ERROR_SCHEDULE_CHANGED) {
+        draft.conflict = "choose";
+        this._pendingFocus = ["conflict-reload"];
+        return;
+      }
+      const msg = errorText(err, this._lang);
+      draft.unconfirmed = code === ERROR_WRITE_FAILED;
+      const template = draft.unconfirmed ? strings.write_unconfirmed : strings.save_error;
+      this._setNotice("error", fillTemplate(template, { msg }), "bottom");
+      this._pendingFocus = ["save"];
+    }
+
+    // ---- conflict: the schedule changed elsewhere while it was edited here
+
+    _askConflict(choice) {
+      if (!this._hasDraft() || !this._draft.conflict) return;
+      this._draft.conflict = choice;
+      this._pendingFocus = [`conflict-${choice}-yes`];
+    }
+
+    _cancelConflict() {
+      if (!this._hasDraft() || !this._draft.conflict) return;
+      this._pendingFocus = [`conflict-${this._draft.conflict}`];
+      this._draft.conflict = "choose";
+    }
+
+    /** Way out one: give up the draft and show what the controller holds now. */
+    _discardAndReload() {
+      this._discard();
+      this._loadRooms();
+    }
+
+    /** Way out two: write the draft over whatever the controller holds now. */
+    _overwrite() {
+      if (!this._hasDraft()) return;
+      this._draft.conflict = null;
+      this._save({ overwrite: true });
     }
 
     /** Open the day of the first problem and move focus to the offending field. */
@@ -1616,15 +2117,28 @@
     async _activate() {
       const schedule = this._schedule();
       if (!this._isAdmin || this._busy || this._isDirty() || !schedule) return;
-      const request = { type: "bosch_shc_schedule/activate", room_id: this._roomId, schedule_id: schedule.id };
+      const request = { type: `${INTEGRATION_DOMAIN}/activate`, room_id: this._roomId, schedule_id: schedule.id };
       const name = this._scheduleName(schedule);
+      const reportActivated = () => {
+        this._setNotice("success", fillTemplate(this._strings.activated, { schedule: name }), "top");
+        this._pendingFocus = ["select-schedule"];
+      };
       await this._runBusy("activate", async () => {
         try {
           this._replaceRoom(await this._hass.callWS(request));
-          this._setNotice("success", fillTemplate(this._strings.activated, { schedule: name }), "top");
-          this._pendingFocus = ["select-schedule"];
+          reportActivated();
         } catch (err) {
-          this._setNotice("error", fillTemplate(this._strings.activate_error, { msg: errorMessage(err) }), "top");
+          // As with saving: the controller may have switched before the error.
+          if (errorCode(err) === ERROR_WRITE_FAILED) {
+            await this._loadRooms({ background: true });
+            const room = this._findRoom(request.room_id);
+            if (room && room.active_schedule_id === request.schedule_id) {
+              reportActivated();
+              return;
+            }
+          }
+          const msg = errorText(err, this._lang);
+          this._setNotice("error", fillTemplate(this._strings.activate_error, { msg }), "top");
           this._pendingFocus = ["activate"];
         } finally {
           this._confirmActivate = false;
@@ -1651,23 +2165,109 @@
       if (!el || el.disabled) return;
       const handler = handlers[el.dataset.action];
       if (!handler) return;
+      this._commitPendingText(el);
       handler.call(this, el);
-      this._scheduleRender();
+      this._scheduleRender(true);
+    }
+
+    _onPointerDown(ev) {
+      if (ev.pointerType === "mouse" && ev.button !== 0) return;
+      const target = ev.target;
+      if (target && target.tagName === "SELECT") {
+        this._selectOpenedAt = Date.now(); // its list may open now; a render would close it
+        return;
+      }
+      this._pointerDownAt = Date.now();
+    }
+
+    _onKeyDown(ev) {
+      const target = ev.target;
+      if (!target || target.tagName !== "SELECT") return;
+      if (SELECT_CLOSING_KEYS.includes(ev.key)) {
+        this._selectOpenedAt = null;
+        this._resumeRender();
+      } else if (SELECT_OPENING_KEYS.includes(ev.key) || (ev.altKey && /^Arrow(Up|Down)$/.test(ev.key))) {
+        this._selectOpenedAt = Date.now();
+      }
+    }
+
+    _releasePointer() {
+      if (this._pointerDownAt === null) return;
+      this._pointerDownAt = null;
+      this._resumeRender();
+    }
+
+    /** A render was held back: try again now that the reason may be gone. */
+    _resumeRender() {
+      if (this._renderWaiting) this._scheduleRender();
+    }
+
+    /** The focused text field, if it holds text that is not yet in the model. */
+    _pendingTextField() {
+      const active = this.shadowRoot.activeElement;
+      if (!active || active.tagName !== "INPUT" || active.type !== "text") return null;
+      return active.value !== active.defaultValue ? active : null;
+    }
+
+    /**
+     * Take over text typed into a field before acting on a click elsewhere:
+     * not every browser moves the focus (and so fires "change") on a click.
+     */
+    _commitPendingText(except) {
+      const field = this._pendingTextField();
+      if (!field || field === except) return;
+      const handler = CHANGE_HANDLERS[field.dataset.action];
+      if (handler) handler.call(this, field);
     }
 
     // ---- rendering: DOM update and focus
 
-    _scheduleRender() {
-      if (this._renderTimer) return;
+    /**
+     * Render soon. `forced` marks the result of a user action; everything
+     * else (timers, loads, Home Assistant updates) waits while rendering would
+     * destroy input, see shouldDeferRender.
+     */
+    _scheduleRender(forced = false) {
+      this._renderForced = this._renderForced || forced;
+      // A held-back render only has its slow re-check pending: check now instead.
+      if (this._renderTimer && !this._renderWaiting) return;
+      clearTimeout(this._renderTimer);
       // Deferred so that focus moves (e.g. Tab after a change event) complete
       // before the DOM is replaced; focus is then restored by data-focus key.
       this._renderTimer = setTimeout(() => {
         this._renderTimer = null;
-        this._render();
+        this._renderIfSafe();
       }, 0);
     }
 
+    /**
+     * Render unless that would destroy input (see shouldDeferRender). A
+     * held-back render is resumed by the events that end the reason (change,
+     * focusout, pointerup) and, because a window without system focus fires
+     * none of them, re-checked every RENDER_RETRY_MS as well.
+     */
+    _renderIfSafe() {
+      const since = (time) => (time === null ? Infinity : Date.now() - time);
+      const state = {
+        forced: this._renderForced,
+        pointerDown: since(this._pointerDownAt) < POINTER_HOLD_MAX_MS,
+        pendingText: this._pendingTextField() !== null,
+        selectOpen: since(this._selectOpenedAt) < SELECT_HOLD_MAX_MS,
+      };
+      if (!shouldDeferRender(state)) {
+        this._render();
+        return;
+      }
+      this._renderWaiting = true;
+      this._renderTimer = setTimeout(() => {
+        this._renderTimer = null;
+        this._renderIfSafe();
+      }, RENDER_RETRY_MS);
+    }
+
     _render() {
+      this._renderForced = false;
+      this._renderWaiting = false;
       this._ensureSkeleton();
       const requestedFocus = this._pendingFocus || [];
       this._pendingFocus = null;
@@ -1703,10 +2303,14 @@
       return false;
     }
 
+    /** Announce a new notice - or a new conflict, which is no notice - to screen readers. */
     _announceNotice() {
-      if (this._notice === this._announcedNotice) return;
-      this._announcedNotice = this._notice;
-      this._liveRegion.textContent = this._notice ? this._notice.text : "";
+      const conflict = this._hasDraft() && this._draft.conflict === "choose" ? this._draft : null;
+      const source = this._notice || conflict;
+      if (source === this._announcedNotice) return;
+      this._announcedNotice = source;
+      if (this._notice) this._liveRegion.textContent = this._notice.text;
+      else this._liveRegion.textContent = conflict ? this._strings.conflict : "";
     }
 
     // ---- rendering: markup
@@ -1765,13 +2369,14 @@
         focusKey: `more-info-${entry.entity}`,
         labelHtml: `${decorativeIcon("›")} ${escapeHtml(strings.details)}`,
         ariaLabel: fillTemplate(strings.details_label, { name: data.name }),
+        className: "stretch",
         disabled: !data.exists,
         data: { entity: entry.entity },
       });
-      // The whole tile opens the details for pointer users; keyboard uses the button.
-      const tileAction = data.exists ? ` data-action="more-info" data-entity="${escapeHtml(entry.entity)}"` : "";
+      // The button's ::after covers the whole tile, so a tap anywhere opens the
+      // details while keyboard and screen readers meet one ordinary button.
       return `
-        <section class="tile climate-tile${data.available ? "" : " unavailable"}" aria-labelledby="${escapeHtml(titleId)}"${tileAction}>
+        <section class="tile climate-tile${data.available ? "" : " unavailable"}" aria-labelledby="${escapeHtml(titleId)}">
           <div class="tile-head">
             <h3 class="tile-title" id="${escapeHtml(titleId)}" title="${escapeHtml(data.name)}">${escapeHtml(data.name)}</h3>
             ${details}
@@ -1854,13 +2459,14 @@
         const points = profiles[day];
         const nowMinutes = dayIndex === now.dayIndex ? now.minutes : null;
         const classes = ["day-row", nowMinutes !== null && "today"].filter(Boolean).join(" ");
-        // Pointer shortcut only; keyboard and screen readers use the tile's button.
+        const disabled = this._busy ? " disabled" : "";
         return `
-          <div class="${classes}" data-action="open-tile" data-room="${escapeHtml(room.room_id)}" data-day="${day}">
+          <button type="button" class="${classes}" data-action="open-tile" data-room="${escapeHtml(room.room_id)}"
+            data-day="${day}" data-focus="open-${escapeHtml(room.room_id)}-${day}"${disabled}>
             <span class="day-label" aria-hidden="true">${escapeHtml(this._strings.days_short[dayIndex])}</span>
             <span class="sr-only">${escapeHtml(this._daySummary(dayIndex, points, false))}</span>
             <span class="bar" aria-hidden="true">${this._renderBar(points, nowMinutes)}</span>
-          </div>`;
+          </button>`;
       });
       return `<div class="week">${renderAxis(OVERVIEW_TICK_MINUTES)}${rows.join("")}</div>`;
     }
@@ -2166,7 +2772,7 @@
       const temperatureInvalid = own.some((problem) => problem.field === "temperature");
       const color = temperatureColor(point.temperature);
       return `
-        <div class="point">
+        <div class="point editable">
           <span class="swatch" style="background:${color.bg}"></span>
           <span class="time">${index === 0 ? this._renderFixedTime(point) : this._renderTimeSelects(point, index, timeInvalid)}</span>
           ${this._renderTemperatureControl(point, index, temperatureInvalid)}
@@ -2295,8 +2901,27 @@
           messages.push(`${strings.days_short[index]}: ${this._problemText(problem)}`);
         }
       });
-      const controls = this._confirmDiscard ? this._renderDiscardConfirm() : this._renderSaveRow();
+      let controls;
+      if (this._draft.conflict) controls = this._renderConflict(this._draft.conflict);
+      else if (this._confirmDiscard) controls = this._renderDiscardConfirm();
+      else controls = this._renderSaveRow();
       return `<div class="footer">${renderErrorList(messages)}${controls}${this._renderNotice("bottom")}</div>`;
+    }
+
+    /** The schedule changed elsewhere: two ways out, each confirmed first; no plain retry. */
+    _renderConflict(step) {
+      const strings = this._strings;
+      const button = (action, label, className = "") =>
+        renderButton({ action, className, labelHtml: escapeHtml(label), disabled: Boolean(this._busy) });
+      if (step === "reload" || step === "overwrite") {
+        const actions =
+          button(`conflict-${step}-yes`, strings[`conflict_${step}_yes`], "danger") +
+          button("conflict-cancel", strings.cancel);
+        return renderMessage("warn", escapeHtml(strings[`conflict_${step}_confirm`]), actions);
+      }
+      const actions =
+        button("conflict-reload", strings.conflict_reload) + button("conflict-overwrite", strings.conflict_overwrite);
+      return renderMessage("error", escapeHtml(strings.conflict), actions);
     }
 
     _renderSaveRow() {
@@ -2305,7 +2930,7 @@
       const saveLabel = this._busy === "save" ? strings.saving : strings.save;
       return `
         <div class="row">
-          <span class="unsaved">${decorativeIcon("●")} ${escapeHtml(strings.unsaved)}</span>
+          <span class="unsaved"><span class="mark" aria-hidden="true">●</span> ${escapeHtml(strings.unsaved)}</span>
           <span class="actions">
             ${renderButton({ action: "discard", labelHtml: escapeHtml(strings.discard), disabled: busy })}
             ${renderButton({ action: "save", className: "primary", labelHtml: escapeHtml(saveLabel), disabled: busy })}
@@ -2348,6 +2973,11 @@
     temperatureColor,
     contrastRatio,
     numberLocale,
+    errorText,
+    shouldDeferRender,
+    nextLoadDelay,
+    integrationEntityIds,
+    STRINGS,
   });
 
   /** Define the card in whatever registry is global right now, once. */
