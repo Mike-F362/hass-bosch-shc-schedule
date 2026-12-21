@@ -28,6 +28,7 @@ from .const import (
     DOMAIN,
     ERROR_ENTITY_NOT_FOUND,
     HTTP_NOT_FOUND,
+    ROOM_READ_FAILURES_BEFORE_UNAVAILABLE,
     ROOMS_REFRESH_INTERVAL,
 )
 from .models import (
@@ -64,8 +65,9 @@ type RoomDataById = dict[str, RoomData]
 class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
     """Reads every room every few minutes; rooms without schedules are left out.
 
-    A room that fails keeps its last known data, so one broken room does not
-    make the others unavailable. An unreachable controller fails the update.
+    A room that fails keeps its last known data for a few polls, so one broken
+    room does not make the others unavailable; if it keeps failing, it is left
+    out, too. An unreachable controller fails the update.
     """
 
     config_entry: BoschShcScheduleConfigEntry
@@ -86,7 +88,8 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
         self.client = client
         self._rooms: dict[str, Room] = {}
         self._rooms_read_at: datetime | None = None
-        self._failing_rooms: set[str] = set()
+        # Failed reads in a row per room, see _async_read_room_or_keep.
+        self._room_failures: dict[str, int] = {}
         self._write_lock = asyncio.Lock()
         # Counts every state of a room set outside of a poll (after a write).
         self._room_versions: dict[str, int] = {}
@@ -307,22 +310,37 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
         return list(self._rooms.values())
 
     async def _async_read_room_or_keep(self, room: Room) -> RoomData | None:
-        """Read a room; on a room-specific error keep its last known data."""
+        """Read a room; on a room-specific error keep its last known data.
+
+        Only for a few polls: after ROOM_READ_FAILURES_BEFORE_UNAVAILABLE
+        failures in a row the room is left out (its entities turn
+        unavailable) until it can be read again.
+        """
         try:
             room_data = await self._async_read_room(room)
         except BoschShcConnectionError:
             raise
         except BoschShcError as err:
-            if room.id not in self._failing_rooms:
-                self._failing_rooms.add(room.id)
+            failures = self._room_failures.get(room.id, 0) + 1
+            self._room_failures[room.id] = failures
+            if failures == 1:
                 _LOGGER.warning(
                     "Reading room %s failed, keeping its last known data: %s",
                     room.id,
                     err,
                 )
-            return (self.data or {}).get(room.id)
-        if room.id in self._failing_rooms:
-            self._failing_rooms.discard(room.id)
+            if failures < ROOM_READ_FAILURES_BEFORE_UNAVAILABLE:
+                return (self.data or {}).get(room.id)
+            if failures == ROOM_READ_FAILURES_BEFORE_UNAVAILABLE:
+                _LOGGER.warning(
+                    "Reading room %s failed %d times in a row, its entities are "
+                    "unavailable until it can be read again: %s",
+                    room.id,
+                    failures,
+                    err,
+                )
+            return None
+        if self._room_failures.pop(room.id, 0):
             _LOGGER.info("Room %s can be read again", room.id)
         return room_data
 

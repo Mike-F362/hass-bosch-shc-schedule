@@ -16,7 +16,10 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
 
 from custom_components.bosch_shc_schedule.api import BoschShcResponseError
 from custom_components.bosch_shc_schedule.changes import replace_days
-from custom_components.bosch_shc_schedule.const import ROOMS_REFRESH_INTERVAL
+from custom_components.bosch_shc_schedule.const import (
+    ROOM_READ_FAILURES_BEFORE_UNAVAILABLE,
+    ROOMS_REFRESH_INTERVAL,
+)
 from custom_components.bosch_shc_schedule.models import SwitchPoint
 
 from .conftest import (
@@ -160,6 +163,82 @@ async def test_plan_on_the_five_minute_raster_can_be_changed(
             "value": {"@type": "temperatureSwitchPointValue", "temperature": 19.0},
         }
     ]
+
+
+# --- a room that cannot be read for a while ---------------------------------
+
+
+async def _failed_polls(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, count: int
+) -> None:
+    for _ in range(count):
+        await next_update(hass, freezer)
+
+
+def _logged(caplog: pytest.LogCaptureFixture, text: str) -> int:
+    return sum(1 for record in caplog.records if text in record.getMessage())
+
+
+async def test_room_failing_fewer_times_than_the_limit_keeps_its_last_data(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    rooms = fake_controller(aioclient_mock)
+    rooms["hz_1"].read_failure = 500
+
+    await _failed_polls(hass, freezer, ROOM_READ_FAILURES_BEFORE_UNAVAILABLE - 1)
+
+    assert hass.states.get("select.hz_1_heating_schedule").state == "Workday"
+
+
+async def test_room_failing_again_and_again_becomes_unavailable_and_comes_back(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """E.g. a firmware update changed the answer: the old state is not shown forever."""
+    rooms = fake_controller(aioclient_mock)
+    rooms["hz_1"].read_failure = 500
+
+    await _failed_polls(hass, freezer, ROOM_READ_FAILURES_BEFORE_UNAVAILABLE + 2)
+
+    assert hass.states.get("select.hz_1_heating_schedule").state == STATE_UNAVAILABLE
+    assert hass.states.get("sensor.hz_1_heating_next_change").state == (
+        STATE_UNAVAILABLE
+    )
+    assert hass.states.get("select.hz_2_heating_schedule").state == "Workday"
+    assert _logged(caplog, "keeping its last known data") == 1
+    assert _logged(caplog, "entities are unavailable") == 1
+
+    rooms["hz_1"].read_failure = None
+    await next_update(hass, freezer)
+    await next_update(hass, freezer)
+
+    assert hass.states.get("select.hz_1_heating_schedule").state == "Workday"
+    assert _logged(caplog, "Room hz_1 can be read again") == 1
+
+
+async def test_failures_only_count_in_a_row(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    rooms = fake_controller(aioclient_mock)
+    almost = ROOM_READ_FAILURES_BEFORE_UNAVAILABLE - 1
+    rooms["hz_1"].read_failure = 500
+    await _failed_polls(hass, freezer, almost)
+    rooms["hz_1"].read_failure = None
+    await next_update(hass, freezer)
+    rooms["hz_1"].read_failure = 500
+
+    await _failed_polls(hass, freezer, almost)
+
+    assert hass.states.get("select.hz_1_heating_schedule").state == "Workday"
 
 
 # --- a poll running while a room is written ----------------------------------

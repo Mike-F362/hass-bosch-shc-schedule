@@ -19,6 +19,10 @@ REQUEST_TIMEOUT_SECONDS: Final = 10.0
 
 DEFAULT_SCAN_INTERVAL: Final = timedelta(minutes=5)
 
+# A room whose reads fail this many polls in a row (15 minutes) is shown as
+# unavailable instead of with its last known state; it returns once read again.
+ROOM_READ_FAILURES_BEFORE_UNAVAILABLE: Final = 3
+
 # The room list changes rarely (rooms are added in the Bosch app); schedules
 # and climate state are read on every update.
 ROOMS_REFRESH_INTERVAL: Final = timedelta(hours=1)
