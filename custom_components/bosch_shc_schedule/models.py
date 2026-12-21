@@ -8,8 +8,9 @@ Pure Python, no Home Assistant imports. Three shapes meet here:
 * the websocket shape shared with the Lovelace card
   (``profiles: {"MONDAY": [{"time": "HH:MM", "temperature": 21.5}], ...}``).
 
-Data read from the controller is parsed leniently (only the structure is
-checked); data that is about to be written is validated strictly.
+Data read from the controller is parsed leniently (only the structure and
+that switch points lie within the day are checked); data that is about to be
+written is validated strictly.
 """
 
 from __future__ import annotations
@@ -112,6 +113,10 @@ class SwitchPoint:
             raise ScheduleDataError(f"Malformed switch point: {data!r}") from err
         if not _is_int(minutes) or not _is_number(temperature):
             raise ScheduleDataError(f"Malformed switch point: {data!r}")
+        # Refused here rather than when shown: a minute outside the day could
+        # not be sent to the card, and only this room should fail, not all.
+        if not 0 <= minutes < MINUTES_PER_DAY:
+            raise ScheduleDataError(f"Switch point outside of the day: {data!r}")
         return cls(minutes=minutes, temperature=float(temperature))
 
     def to_api(self) -> dict[str, Any]:

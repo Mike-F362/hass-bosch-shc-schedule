@@ -225,6 +225,12 @@ def test_get_unknown_schedule():
             startTimeMinutes="0"
         ),
         lambda d: d["scheduleData"].append("not an object"),
+        lambda d: d["scheduleData"][0]["profiles"][0]["switchPoints"][0].update(
+            startTimeMinutes=1440
+        ),
+        lambda d: d["scheduleData"][0]["profiles"][0]["switchPoints"][0].update(
+            startTimeMinutes=-5
+        ),
     ],
     ids=[
         "schedule-data-not-a-list",
@@ -235,6 +241,8 @@ def test_get_unknown_schedule():
         "switch-point-without-value",
         "start-minutes-as-string",
         "schedule-not-an-object",
+        "start-minutes-past-the-day",
+        "start-minutes-before-the-day",
     ],
 )
 def test_parse_rejects_malformed(mutate):
