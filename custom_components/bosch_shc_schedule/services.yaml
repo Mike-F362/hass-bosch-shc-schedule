@@ -48,3 +48,14 @@ restore_backup:
       example: hz_1_20261209T143005123456Z.json
       selector:
         text:
+list_backups:
+  target:
+    entity:
+      integration: bosch_shc_schedule
+      domain: select
+  fields:
+    room_id:
+      example: hz_1
+      selector:
+        text:
+          multiple: true

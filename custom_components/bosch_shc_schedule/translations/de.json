@@ -117,8 +117,14 @@
     "backup_failed": {
       "message": "Es wurde nichts geschrieben, weil die Sicherung fehlgeschlagen ist: {error}"
     },
+    "nothing_to_restore": {
+      "message": "Nichts zurückzuspielen in {room}: Keine Sicherung enthält Heizpläne, die sich vom jetzigen Stand unterscheiden und zurückgeschrieben werden können."
+    },
     "write_failed": {
       "message": "Schreiben auf den Controller fehlgeschlagen: {error}"
+    },
+    "partly_written": {
+      "message": "Das Schreiben brach mittendrin ab: {written} ist geschrieben, der Rest nicht. Nichts wird zurückgenommen; vor jedem Schreibzugriff wurde gesichert. Fehler: {error}"
     },
     "no_room": {
       "message": "Bitte einen Raum wählen: eine Entität von Bosch SHC Heizpläne oder eine Raum-ID."
@@ -165,7 +171,7 @@
     },
     "restore_backup": {
       "name": "Sicherung zurückspielen",
-      "description": "Schreibt die Heizpläne eines Raums aus einer Sicherung zurück. Der aktive Plan bleibt unverändert; der aktuelle Stand wird vorher gesichert.",
+      "description": "Schreibt die Heizpläne eines Raums aus einer Sicherung zurück. Ohne Datei wird die neueste Sicherung genommen, die sich vom jetzigen Stand unterscheidet. Der aktive Plan bleibt unverändert; der aktuelle Stand wird vorher gesichert. Kann zurückgeben, welche Pläne zurückgespielt und welche übersprungen wurden.",
       "fields": {
         "room_id": {
           "name": "Raum-ID",
@@ -173,7 +179,17 @@
         },
         "file": {
           "name": "Sicherungsdatei",
-          "description": "Dateiname in bosch_shc_schedule/backups. Leer: die neueste Sicherung des Raums."
+          "description": "Dateiname einer Sicherung des Raums, wie ihn die Aktion „Sicherungen auflisten“ liefert. Leer: die neueste Sicherung, die sich vom jetzigen Stand unterscheidet."
+        }
+      }
+    },
+    "list_backups": {
+      "name": "Sicherungen auflisten",
+      "description": "Gibt die Sicherungen der Räume zurück, die neueste zuerst: Dateiname, Zeit, Anlass, Heizplan und ob das Zurückspielen etwas ändern würde. Ohne Ziel: alle Räume.",
+      "fields": {
+        "room_id": {
+          "name": "Raum-ID",
+          "description": "Raum-ID des Controllers (zum Beispiel hz_1), statt oder zusätzlich zum Ziel."
         }
       }
     }

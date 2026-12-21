@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -24,7 +25,12 @@ from .conftest import (
     WORKDAY_ID,
     FakeRoom,
     activate_url,
+    backup_folder,
     fake_controller,
+    load_fixture,
+    mock_controller,
+    next_update,
+    schedules_url,
 )
 
 SYSTEM_ID = "11111111-2222-4333-8444-555555555555"
@@ -64,7 +70,7 @@ def _profiles(room: dict[str, Any], schedule_id: str) -> dict[str, Any]:
 
 
 def _backups(config_dir: Path) -> list[Path]:
-    folder = config_dir / "bosch_shc_schedule" / "backups"
+    folder = backup_folder(config_dir)
     return sorted(folder.iterdir()) if folder.is_dir() else []
 
 
@@ -155,6 +161,29 @@ async def test_rooms_link_the_bosch_shc_thermostat(
     assert rooms["hz_1"]["climate_entity_id"] == climate.entity_id
     # a disabled climate entity is not offered
     assert rooms["hz_2"]["climate_entity_id"] is None
+
+
+async def test_rooms_survive_a_switch_point_outside_of_the_day(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+    ws_user: Any,
+) -> None:
+    """One room the controller answers with a broken minute fails alone."""
+    broken = load_fixture("schedules_hz_1.json")
+    broken["scheduleData"][0]["profiles"][0]["switchPoints"][1]["startTimeMinutes"] = (
+        1440
+    )
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(schedules_url("hz_2"), json=broken)
+    mock_controller(aioclient_mock)
+    await next_update(hass, freezer)
+
+    response = await _call(ws_user, "rooms")
+
+    assert response["success"], response
+    assert sorted(room["room_id"] for room in response["result"]) == ["hz_1", "hz_2"]
 
 
 async def test_rooms_while_not_loaded(
@@ -265,7 +294,7 @@ async def test_update_refuses_if_changed_meanwhile(
         ({"time": "00:10"}, "invalid_schedule"),
         ({"temperature": "warm"}, "invalid_schedule"),
     ],
-    ids=["too-warm", "off-step", "off-raster", "not-a-number"],
+    ids=["too-warm", "off-step", "first-not-midnight", "not-a-number"],
 )
 async def test_update_refuses_invalid_profiles(
     hass: HomeAssistant,
@@ -284,6 +313,25 @@ async def test_update_refuses_invalid_profiles(
 
     assert response["error"]["code"] == code
     assert response["error"]["message"].startswith("The heating schedule is not valid")
+    assert rooms["hz_1"].puts == []
+    assert _backups(config_dir) == []
+
+
+async def test_update_refuses_a_point_off_the_raster(
+    hass: HomeAssistant, rooms: dict[str, FakeRoom], ws: Any, config_dir: Path
+) -> None:
+    profiles = _profiles(await _room(ws), UNNAMED_ID)
+    profiles["MONDAY"] = [
+        {"time": "00:00", "temperature": 17.0},
+        {"time": "06:07", "temperature": 21.0},
+    ]
+
+    response = await _call(
+        ws, "update", room_id="hz_1", schedule_id=UNNAMED_ID, profiles=profiles
+    )
+
+    assert response["error"]["code"] == "invalid_schedule"
+    assert "5-minute raster" in response["error"]["message"]
     assert rooms["hz_1"].puts == []
     assert _backups(config_dir) == []
 
@@ -432,13 +480,14 @@ async def test_update_controller_error_after_backup(
     assert len(_backups(config_dir)) == 1
 
 
-async def test_activate_backs_up_and_returns_the_room(
+async def test_activate_returns_the_room_without_a_backup(
     hass: HomeAssistant,
     rooms: dict[str, FakeRoom],
     ws: Any,
     aioclient_mock: AiohttpClientMocker,
     config_dir: Path,
 ) -> None:
+    """A restore never changes the active schedule, so nothing is backed up."""
     response = await _call(ws, "activate", room_id="hz_1", schedule_id=VACATION_ID)
 
     assert response["success"], response
@@ -446,10 +495,7 @@ async def test_activate_backs_up_and_returns_the_room(
     assert [str(call[1]) for call in aioclient_mock.mock_calls if call[0] == "PUT"] == [
         activate_url("hz_1", VACATION_ID)
     ]
-    [backup] = _backups(config_dir)
-    content = json.loads(backup.read_text(encoding="utf-8"))
-    assert content["reason"] == "activate"
-    assert content["controller"]["activeScheduleId"] == WORKDAY_ID
+    assert _backups(config_dir) == []
 
 
 async def test_activate_of_a_system_schedule_is_allowed(
@@ -497,15 +543,17 @@ async def test_backups_keep_the_newest_fifty_per_room(
     ws: Any,
     config_dir: Path,
 ) -> None:
-    folder = config_dir / "bosch_shc_schedule" / "backups"
+    folder = backup_folder(config_dir)
     folder.mkdir(parents=True)
     old = [folder / f"hz_1_202501{day:02d}T000000000000Z.json" for day in range(1, 31)]
     old += [folder / f"hz_1_202502{day:02d}T000000000000Z.json" for day in range(1, 21)]
     for path in old:
         path.write_text("{}", encoding="utf-8")
     (folder / "hz_2_20250101T000000000000Z.json").write_text("{}", encoding="utf-8")
+    profiles = _profiles(await _room(ws), UNNAMED_ID)
+    profiles["MONDAY"][0]["temperature"] = 18.5
 
-    await _call(ws, "activate", room_id="hz_1", schedule_id=VACATION_ID)
+    await _call(ws, "update", room_id="hz_1", schedule_id=UNNAMED_ID, profiles=profiles)
 
     names = [path.name for path in _backups(config_dir)]
     assert len([name for name in names if name.startswith("hz_1_")]) == 50

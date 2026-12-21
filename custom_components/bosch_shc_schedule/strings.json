@@ -117,8 +117,14 @@
     "backup_failed": {
       "message": "Nothing was written because the backup failed: {error}"
     },
+    "nothing_to_restore": {
+      "message": "Nothing to restore in {room}: no backup holds heating schedules that differ from the current ones and can be written back."
+    },
     "write_failed": {
       "message": "Writing to the controller failed: {error}"
+    },
+    "partly_written": {
+      "message": "Writing stopped partway: {written} was written, the rest was not. Nothing is rolled back; a backup was taken before each write. Error: {error}"
     },
     "no_room": {
       "message": "Select a room: an entity of Bosch SHC Schedules or a room id."
@@ -165,7 +171,7 @@
     },
     "restore_backup": {
       "name": "Restore backup",
-      "description": "Writes back the heating schedules of a room from a backup. The active schedule is not changed; the current state is backed up first.",
+      "description": "Writes back the heating schedules of a room from a backup. Without a file, the newest backup that differs from the current schedules is used. The active schedule is not changed; the current state is backed up first. Can return which schedules were restored and which were skipped.",
       "fields": {
         "room_id": {
           "name": "Room ID",
@@ -173,7 +179,17 @@
         },
         "file": {
           "name": "Backup file",
-          "description": "File name in bosch_shc_schedule/backups. Empty: the newest backup of the room."
+          "description": "File name of a backup of the room, as returned by the action List backups. Empty: the newest backup that differs from the current schedules."
+        }
+      }
+    },
+    "list_backups": {
+      "name": "List backups",
+      "description": "Returns the backups of the rooms, newest first: file name, time, reason, schedule and whether restoring it would change anything. Without a target: all rooms.",
+      "fields": {
+        "room_id": {
+          "name": "Room ID",
+          "description": "Room ID of the controller (for example hz_1), instead of or in addition to the target."
         }
       }
     }

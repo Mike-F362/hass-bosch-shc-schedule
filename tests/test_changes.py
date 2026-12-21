@@ -6,10 +6,11 @@ import pytest
 
 from custom_components.bosch_shc_schedule.changes import (
     ScheduleChangedError,
+    SkipReason,
     profiles_from_ws_unchecked,
     replace_days,
     replace_profiles,
-    restore_steps,
+    restore_plan,
     same_profiles,
     switch_points_from_service,
 )
@@ -25,6 +26,7 @@ from tests.common import load_fixture
 SYS = "11111111-2222-4333-8444-555555555555"
 UNNAMED = "abcd0001-0000-4000-8000-00000000beef"
 VACATION = "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9"
+WORK = "0b1d2e3f-4a5b-4c6d-8e7f-901a2b3c4d5e"
 
 NIGHT = SwitchPoint(0, 17.0)
 MORNING = SwitchPoint(390, 21.0)
@@ -146,26 +148,40 @@ def test_switch_points_from_service_refuse_seconds() -> None:
         switch_points_from_service([{"time": "06:30:15", "temperature": 21.0}])
 
 
-def test_restore_steps_only_for_changed_schedules() -> None:
-    backed_up = _room()
+def _with_monday_temperature(schedule_ids: set[str], temperature: float) -> dict:
     data = load_fixture("schedules_hz_1.json")
-    data["scheduleData"][3]["profiles"][0]["switchPoints"][0]["value"][
-        "temperature"
-    ] = 18.5
-    current = RoomSchedules.from_api("hz_1", data)
-
-    steps = restore_steps(current, backed_up)
-
-    assert [step.schedule.id for step in steps] == [UNNAMED]
-    assert steps[0].schedule == current.get(UNNAMED)
-    assert steps[0].profiles == backed_up.get(UNNAMED).profiles
+    for schedule in data["scheduleData"]:
+        if schedule["id"] in schedule_ids:
+            point = schedule["profiles"][0]["switchPoints"][0]
+            point["value"]["temperature"] = temperature
+    return data
 
 
-def test_restore_steps_nothing_if_unchanged() -> None:
-    assert restore_steps(_room(), _room()) == []
+def _skipped(plan) -> dict[str, SkipReason]:
+    return {skipped.schedule_id: skipped.reason for skipped in plan.skipped}
 
 
-def test_restore_steps_skip_deleted_and_system_schedules() -> None:
+def test_restore_plan_writes_only_changed_schedules() -> None:
+    backed_up = _room()
+    current = RoomSchedules.from_api("hz_1", _with_monday_temperature({UNNAMED}, 18.5))
+
+    plan = restore_plan(current, backed_up)
+
+    assert [step.schedule.id for step in plan.steps] == [UNNAMED]
+    assert plan.steps[0].schedule == current.get(UNNAMED)
+    assert plan.steps[0].profiles == backed_up.get(UNNAMED).profiles
+    assert _skipped(plan) == {
+        VACATION: SkipReason.UNCHANGED,
+        SYS: SkipReason.UNCHANGED,
+        WORK: SkipReason.UNCHANGED,
+    }
+
+
+def test_restore_plan_writes_nothing_if_unchanged() -> None:
+    assert restore_plan(_room(), _room()).steps == ()
+
+
+def test_restore_plan_skips_deleted_and_system_schedules() -> None:
     backed_up_data = load_fixture("schedules_hz_1.json")
     for schedule in backed_up_data["scheduleData"]:
         for profile in schedule["profiles"]:
@@ -175,20 +191,42 @@ def test_restore_steps_skip_deleted_and_system_schedules() -> None:
         s for s in current_data["scheduleData"] if s["id"] != VACATION
     ]
 
-    steps = restore_steps(
+    plan = restore_plan(
         RoomSchedules.from_api("hz_1", current_data),
         RoomSchedules.from_api("hz_1", backed_up_data),
     )
 
-    assert SYS not in [step.schedule.id for step in steps]
-    assert VACATION not in [step.schedule.id for step in steps]
-    assert steps
+    assert sorted(step.schedule.id for step in plan.steps) == sorted([WORK, UNNAMED])
+    assert _skipped(plan) == {
+        VACATION: SkipReason.DELETED,
+        SYS: SkipReason.READ_ONLY,
+    }
 
 
-def test_restore_steps_refuse_invalid_backed_up_profiles() -> None:
-    backed_up_data = load_fixture("schedules_hz_1.json")
-    unnamed = backed_up_data["scheduleData"][3]
-    unnamed["profiles"][0]["switchPoints"][0]["startTimeMinutes"] = 5
+def test_restore_plan_skips_an_invalid_schedule_and_restores_the_others() -> None:
+    """A schedule the controller held off the rules must not block the rest."""
+    backed_up_data = _with_monday_temperature({VACATION}, 18.5)
+    unnamed = next(s for s in backed_up_data["scheduleData"] if s["id"] == UNNAMED)
+    unnamed["profiles"][0]["switchPoints"][0]["startTimeMinutes"] = 7
 
-    with pytest.raises(ScheduleValidationError):
-        restore_steps(_room(), RoomSchedules.from_api("hz_1", backed_up_data))
+    plan = restore_plan(_room(), RoomSchedules.from_api("hz_1", backed_up_data))
+
+    assert [step.schedule.id for step in plan.steps] == [VACATION]
+    assert _skipped(plan)[UNNAMED] is SkipReason.INVALID
+    invalid = next(s for s in plan.skipped if s.schedule_id == UNNAMED)
+    assert "MONDAY" in (invalid.detail or "")
+
+
+def test_restore_plan_takes_switch_points_on_the_five_minute_raster() -> None:
+    backed_up = RoomSchedules.from_api(
+        "hz_1", load_fixture("schedules_five_minute_raster.json")
+    )
+    current_data = load_fixture("schedules_five_minute_raster.json")
+    for profile in current_data["scheduleData"][0]["profiles"]:
+        profile["switchPoints"] = profile["switchPoints"][:1]
+    current = RoomSchedules.from_api("hz_1", current_data)
+
+    plan = restore_plan(current, backed_up)
+
+    assert [step.profiles for step in plan.steps] == [backed_up.schedules[0].profiles]
+    assert plan.skipped == ()

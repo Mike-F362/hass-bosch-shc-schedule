@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-import logging
+from enum import StrEnum
 import re
 from typing import Any, Final
 
@@ -25,8 +25,6 @@ from .models import (
     SwitchPoint,
     validate_profiles,
 )
-
-_LOGGER = logging.getLogger(__name__)
 
 # Home Assistant's time selector sends "HH:MM:SS"; switch points have no seconds.
 _TIME_WITH_ZERO_SECONDS: Final = re.compile(r"([0-9]{2}:[0-9]{2}):00")
@@ -130,6 +128,19 @@ def switch_points_from_service(
     return parsed
 
 
+class PartlyWrittenError(Exception):
+    """A write of several parts stopped after some of them were written.
+
+    ``written`` names the parts already written (rooms or schedules);
+    ``cause`` is the error that stopped the rest.
+    """
+
+    def __init__(self, written: Sequence[str], cause: Exception) -> None:
+        super().__init__(f"Stopped after writing {', '.join(written)}: {cause}")
+        self.written = tuple(written)
+        self.cause = cause
+
+
 @dataclass(frozen=True, slots=True)
 class RestoreStep:
     """One schedule to write back during a restore."""
@@ -140,29 +151,66 @@ class RestoreStep:
     """Its profiles as backed up."""
 
 
-def restore_steps(
-    current: RoomSchedules, backed_up: RoomSchedules
-) -> list[RestoreStep]:
+class SkipReason(StrEnum):
+    """Why a restore leaves a backed-up schedule alone."""
+
+    UNCHANGED = "unchanged"
+    DELETED = "deleted"
+    """The schedule no longer exists on the controller."""
+    READ_ONLY = "read_only"
+    """A SYSTEM schedule, never written."""
+    INVALID = "invalid"
+    """The backed-up profiles break a rule checked before every write."""
+
+
+@dataclass(frozen=True, slots=True)
+class SkippedSchedule:
+    """A backed-up schedule a restore does not write."""
+
+    schedule_id: str
+    reason: SkipReason
+    detail: str | None = None
+    """For INVALID: the rule the profiles break."""
+
+
+@dataclass(frozen=True, slots=True)
+class RestorePlan:
+    """What a restore writes and what it leaves alone, decided per schedule."""
+
+    steps: tuple[RestoreStep, ...]
+    skipped: tuple[SkippedSchedule, ...]
+
+
+def restore_plan(current: RoomSchedules, backed_up: RoomSchedules) -> RestorePlan:
     """Which schedules a restore has to write, checked before anything is.
 
-    Only schedules whose profiles differ are written. Schedules deleted
-    since the backup and SYSTEM schedules are skipped (logged); the active
-    schedule is not changed. Raises ScheduleValidationError if backed-up
-    profiles break a controller rule.
+    Only schedules whose profiles differ are written; the active schedule is
+    not changed. Schedules deleted since the backup, SYSTEM schedules and
+    backed-up profiles that break a rule are skipped one by one, so one plan
+    the controller held off the rules does not block the others.
     """
-    steps = []
+    steps: list[RestoreStep] = []
+    skipped: list[SkippedSchedule] = []
     for old in backed_up.schedules:
         now = current.get(old.id)
-        if now is None or now.is_read_only or old.is_read_only:
-            _LOGGER.info(
-                "Restore of room %s skips schedule %s (%s)",
-                current.room_id,
-                old.id,
-                "deleted since" if now is None else "read-only",
-            )
-            continue
-        if same_profiles(now.profiles, old.profiles):
-            continue
+        skip = _skip(now, old)
+        if skip is not None:
+            skipped.append(skip)
+        elif now is not None:
+            steps.append(RestoreStep(schedule=now, profiles=old.profiles))
+    return RestorePlan(steps=tuple(steps), skipped=tuple(skipped))
+
+
+def _skip(now: Schedule | None, old: Schedule) -> SkippedSchedule | None:
+    """Why ``old`` is not written back over ``now``; None if it is."""
+    if now is None:
+        return SkippedSchedule(old.id, SkipReason.DELETED)
+    if same_profiles(now.profiles, old.profiles):
+        return SkippedSchedule(old.id, SkipReason.UNCHANGED)
+    if now.is_read_only or old.is_read_only:
+        return SkippedSchedule(old.id, SkipReason.READ_ONLY)
+    try:
         validate_profiles(old.profiles)
-        steps.append(RestoreStep(schedule=now, profiles=old.profiles))
-    return steps
+    except ScheduleValidationError as err:
+        return SkippedSchedule(old.id, SkipReason.INVALID, str(err))
+    return None

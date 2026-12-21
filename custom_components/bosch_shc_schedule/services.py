@@ -1,4 +1,4 @@
-"""Actions: set switch points of a schedule, restore a backup (admin only).
+"""Actions: set switch points, restore and list backups (admin only).
 
 A room is targeted by one of its entities (select or sensor, or a device or
 area holding them) or by its room id. Registered once per Home Assistant run
@@ -8,8 +8,23 @@ explain that instead of being unknown.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.const import (
+    ATTR_AREA_ID,
+    ATTR_DEVICE_ID,
+    ATTR_ENTITY_ID,
+    ATTR_FLOOR_ID,
+    ATTR_LABEL_ID,
+)
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+    callback,
+)
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
@@ -19,18 +34,25 @@ from homeassistant.helpers.service import (
 )
 import voluptuous as vol
 
-from .changes import replace_days, switch_points_from_service
+from .changes import (
+    PartlyWrittenError,
+    replace_days,
+    switch_points_from_service,
+)
 from .const import DOMAIN
-from .coordinator import BoschShcScheduleCoordinator
+from .coordinator import BoschShcScheduleCoordinator, ListedBackup, RestoreResult
 from .models import DAYS
 from .write_support import (
     ERROR_SCHEDULE_NOT_FOUND,
+    WRITE_ERRORS,
     coordinator_for_room,
+    loaded_coordinators,
     translated_errors,
 )
 
 SERVICE_SET_SWITCH_POINTS = "set_switch_points"
 SERVICE_RESTORE_BACKUP = "restore_backup"
+SERVICE_LIST_BACKUPS = "list_backups"
 
 ATTR_ROOM_ID = "room_id"
 ATTR_SCHEDULE = "schedule"
@@ -70,6 +92,17 @@ SET_SWITCH_POINTS_SCHEMA = vol.Schema(
 
 RESTORE_BACKUP_SCHEMA = vol.Schema({**_ROOM_TARGET, vol.Optional(ATTR_FILE): cv.string})
 
+LIST_BACKUPS_SCHEMA = vol.Schema(_ROOM_TARGET)
+
+_TARGET_KEYS = (
+    ATTR_ENTITY_ID,
+    ATTR_DEVICE_ID,
+    ATTR_AREA_ID,
+    ATTR_FLOOR_ID,
+    ATTR_LABEL_ID,
+    ATTR_ROOM_ID,
+)
+
 
 @callback
 def async_register_services(hass: HomeAssistant) -> None:
@@ -78,8 +111,11 @@ def async_register_services(hass: HomeAssistant) -> None:
     async def set_switch_points(call: ServiceCall) -> None:
         await _async_set_switch_points(hass, call)
 
-    async def restore_backup(call: ServiceCall) -> None:
-        await _async_restore_backup(hass, call)
+    async def restore_backup(call: ServiceCall) -> ServiceResponse:
+        return await _async_restore_backup(hass, call)
+
+    async def list_backups(call: ServiceCall) -> ServiceResponse:
+        return await _async_list_backups(hass, call)
 
     async_register_admin_service(
         hass,
@@ -89,7 +125,20 @@ def async_register_services(hass: HomeAssistant) -> None:
         SET_SWITCH_POINTS_SCHEMA,
     )
     async_register_admin_service(
-        hass, DOMAIN, SERVICE_RESTORE_BACKUP, restore_backup, RESTORE_BACKUP_SCHEMA
+        hass,
+        DOMAIN,
+        SERVICE_RESTORE_BACKUP,
+        restore_backup,
+        RESTORE_BACKUP_SCHEMA,
+        SupportsResponse.OPTIONAL,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_LIST_BACKUPS,
+        list_backups,
+        LIST_BACKUPS_SCHEMA,
+        SupportsResponse.ONLY,
     )
 
 
@@ -97,6 +146,8 @@ async def _async_set_switch_points(hass: HomeAssistant, call: ServiceCall) -> No
     """Give the chosen days of a schedule new switch points, room by room.
 
     Every room is checked (schedule label known) before the first write.
+    There is no rollback: if a room fails after others were written, the
+    error names the rooms already written.
     """
     label = call.data[ATTR_SCHEDULE]
     with translated_errors():
@@ -108,13 +159,25 @@ async def _async_set_switch_points(hass: HomeAssistant, call: ServiceCall) -> No
         (coordinator, room_id, _schedule_id_by_label(coordinator, room_id, label))
         for coordinator, room_id in await _async_target_rooms(hass, call)
     ]
-    for coordinator, room_id, schedule_id in writes:
-        with translated_errors():
-            await coordinator.async_update_schedule(room_id, schedule_id, change)
+    written: list[str] = []
+    with translated_errors():
+        for coordinator, room_id, schedule_id in writes:
+            try:
+                await coordinator.async_update_schedule(room_id, schedule_id, change)
+            except WRITE_ERRORS as err:
+                if written:
+                    raise PartlyWrittenError(written, err) from err
+                raise
+            written.append(coordinator.room_name(room_id))
 
 
-async def _async_restore_backup(hass: HomeAssistant, call: ServiceCall) -> None:
-    """Write back a backup of one room (the newest if no file is named)."""
+async def _async_restore_backup(
+    hass: HomeAssistant, call: ServiceCall
+) -> ServiceResponse:
+    """Write back a backup of one room (the newest differing if no file is named).
+
+    Answers, if asked, with the file and the schedules restored and skipped.
+    """
     rooms = await _async_target_rooms(hass, call)
     if len(rooms) != 1:
         raise ServiceValidationError(
@@ -122,10 +185,72 @@ async def _async_restore_backup(hass: HomeAssistant, call: ServiceCall) -> None:
         )
     coordinator, room_id = rooms[0]
     with translated_errors():
-        backup = await hass.async_add_executor_job(
-            coordinator.backups.load, room_id, call.data.get(ATTR_FILE)
+        result = await coordinator.async_restore_backup(
+            room_id, call.data.get(ATTR_FILE)
         )
-        await coordinator.async_restore_backup(backup)
+    return _restore_response(result) if call.return_response else None
+
+
+async def _async_list_backups(
+    hass: HomeAssistant, call: ServiceCall
+) -> ServiceResponse:
+    """The backups of the targeted rooms (all rooms without a target)."""
+    if any(call.data.get(key) for key in _TARGET_KEYS):
+        rooms = await _async_target_rooms(hass, call)
+    else:
+        rooms = [
+            (coordinator, room_id)
+            for coordinator in loaded_coordinators(hass)
+            for room_id in coordinator.data
+        ]
+    listed = []
+    for coordinator, room_id in rooms:
+        with translated_errors():
+            backups = await coordinator.async_list_backups(room_id)
+        listed.append(
+            {
+                "room_id": room_id,
+                "name": coordinator.room_name(room_id),
+                "backups": [_listed_backup(item) for item in backups],
+            }
+        )
+    return {"rooms": listed}
+
+
+def _listed_backup(item: ListedBackup) -> dict[str, str | bool | None]:
+    backup = item.backup
+    return {
+        "file": backup.file_name,
+        "created": backup.created.isoformat(),
+        "reason": str(backup.reason),
+        "schedule_id": backup.schedule_id,
+        "schedule": _label(item.labels, backup.schedule_id),
+        "differs": item.differs,
+    }
+
+
+def _restore_response(result: RestoreResult) -> ServiceResponse:
+    labels = result.labels
+    return {
+        "file": result.backup.file_name,
+        "restored": [
+            {"schedule_id": step.schedule.id, "schedule": labels[step.schedule.id]}
+            for step in result.plan.steps
+        ],
+        "skipped": [
+            {
+                "schedule_id": skipped.schedule_id,
+                "schedule": _label(labels, skipped.schedule_id),
+                "reason": str(skipped.reason),
+                "error": skipped.detail,
+            }
+            for skipped in result.plan.skipped
+        ],
+    }
+
+
+def _label(labels: Mapping[str, str], schedule_id: str | None) -> str | None:
+    return labels.get(schedule_id) if schedule_id is not None else None
 
 
 def _schedule_id_by_label(

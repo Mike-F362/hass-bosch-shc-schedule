@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import copy
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
 import aiohttp
 from freezegun.api import FrozenDateTimeFactory
-from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_HOST, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -15,19 +19,26 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
 )
 
 from custom_components.bosch_shc_schedule.api import BoschShcResponseError
+from custom_components.bosch_shc_schedule.backup import Backup, BackupReason
 from custom_components.bosch_shc_schedule.changes import replace_days
 from custom_components.bosch_shc_schedule.const import (
+    BACKUPS_PER_ROOM,
+    CONF_SSL_CERTIFICATE,
+    CONF_SSL_KEY,
+    DOMAIN,
     ROOM_READ_FAILURES_BEFORE_UNAVAILABLE,
     ROOMS_REFRESH_INTERVAL,
 )
-from custom_components.bosch_shc_schedule.models import SwitchPoint
+from custom_components.bosch_shc_schedule.models import RoomSchedules, SwitchPoint
 
 from .conftest import (
     BASE,
     VACATION_ID,
+    backup_folder,
     climate_url,
     fake_controller,
     load_fixture,
+    mock_controller,
     next_update,
     requests_to,
     schedules_url,
@@ -405,12 +416,12 @@ async def test_restore_is_no_failure_when_reading_back_fails(
         )
     backups = coordinator.backups
     oldest = (await hass.async_add_executor_job(backups.file_names, "hz_1"))[0]
-    backup = await hass.async_add_executor_job(backups.load, "hz_1", oldest)
     room.puts.clear()
     room.read_failure_after_write = read_failure
 
-    room_data = await coordinator.async_restore_backup(backup)
+    result = await coordinator.async_restore_backup("hz_1", oldest)
 
+    room_data = result.room_data
     assert len(room.puts) == 2
     assert room_data is not None
     for schedule_id in (UNNAMED_ID, VACATION_ID):
@@ -455,3 +466,118 @@ async def test_failing_write_stays_a_failure(
         )
 
     assert coordinator.data["hz_1"] == before
+
+
+# --- backups per controller -------------------------------------------------
+
+OTHER_HOST = "192.0.2.20"
+OTHER_CONTROLLER_ID = "second-controller"
+LEGACY_NAMES = (
+    "hz_1_20261201T060000000000Z.json",
+    "hz_2_20261201T060000000000Z.json",
+)
+
+
+def _manual_entry(
+    hass: HomeAssistant, host: str, controller_id: str
+) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=host,
+        unique_id=controller_id,
+        data={
+            CONF_HOST: host,
+            CONF_SSL_CERTIFICATE: "/config/cert.pem",
+            CONF_SSL_KEY: "/config/key.pem",
+        },
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+def _write_legacy_backups(config_dir: Path) -> Path:
+    folder = config_dir / DOMAIN / "backups"
+    folder.mkdir(parents=True)
+    for name in LEGACY_NAMES:
+        (folder / name).write_text("{}", encoding="utf-8")
+    return folder
+
+
+async def _save_backup(hass: HomeAssistant, coordinator: Any, created: datetime) -> str:
+    backup = Backup(
+        room_id="hz_1",
+        created=created,
+        reason=BackupReason.UPDATE,
+        schedules=RoomSchedules.from_api("hz_1", load_fixture("schedules_hz_1.json")),
+    )
+    return await hass.async_add_executor_job(coordinator.backups.save, backup)
+
+
+async def test_two_controllers_keep_their_backups_apart(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    config_dir: Path,
+) -> None:
+    """Both have a room hz_1; each sees and limits only its own backups."""
+    other_entry = _manual_entry(hass, OTHER_HOST, OTHER_CONTROLLER_ID)
+    mock_controller(aioclient_mock, f"https://{OTHER_HOST}:8444/smarthome")
+    assert await hass.config_entries.async_setup(other_entry.entry_id)
+    await hass.async_block_till_done()
+    first, second = loaded_entry.runtime_data, other_entry.runtime_data
+    start = datetime(2026, 12, 1, 6, 0, tzinfo=UTC)
+    own = [
+        await _save_backup(hass, first, start + timedelta(minutes=n))
+        for n in range(BACKUPS_PER_ROOM)
+    ]
+
+    other = await _save_backup(hass, second, start + timedelta(days=1))
+
+    assert first.backups.directory == backup_folder(config_dir)
+    assert second.backups.directory == backup_folder(config_dir, OTHER_CONTROLLER_ID)
+    assert await hass.async_add_executor_job(first.backups.file_names, "hz_1") == own
+    assert await hass.async_add_executor_job(second.backups.file_names, "hz_1") == [
+        other
+    ]
+
+
+async def test_backups_of_the_only_entry_move_to_its_controller_folder(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    config_dir: Path,
+) -> None:
+    legacy = _write_legacy_backups(config_dir)
+    mock_controller(aioclient_mock)
+
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert sorted(path.name for path in backup_folder(config_dir).iterdir()) == list(
+        LEGACY_NAMES
+    )
+    assert [path for path in legacy.iterdir() if path.is_file()] == []
+
+
+async def test_backups_stay_where_they_are_with_several_entries(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    config_dir: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Whose they were is unknown, so they are not moved; one warning says so."""
+    legacy = _write_legacy_backups(config_dir)
+    other_entry = _manual_entry(hass, OTHER_HOST, OTHER_CONTROLLER_ID)
+    mock_controller(aioclient_mock)
+    mock_controller(aioclient_mock, f"https://{OTHER_HOST}:8444/smarthome")
+
+    # Setting up the integration sets up both entries.
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert other_entry.state is ConfigEntryState.LOADED
+    assert sorted(path.name for path in legacy.iterdir() if path.is_file()) == list(
+        LEGACY_NAMES
+    )
+    assert caplog.text.count("are not moved") == 1

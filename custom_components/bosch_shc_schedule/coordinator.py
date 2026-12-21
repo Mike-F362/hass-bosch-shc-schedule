@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 import logging
@@ -14,6 +14,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
+from homeassistant.util.hass_dict import HassKey
 
 from .api import (
     BoschShcConnectionError,
@@ -21,8 +22,25 @@ from .api import (
     BoschShcResponseError,
     BoschShcScheduleClient,
 )
-from .backup import Backup, BackupReason, BackupStore
-from .changes import ProfilesChange, ScheduleNotFoundError, restore_steps, same_profiles
+from .backup import (
+    Backup,
+    BackupNotFoundError,
+    BackupReason,
+    BackupStore,
+    NothingToRestoreError,
+    backup_names_in,
+    controller_folder,
+    move_backups,
+)
+from .changes import (
+    PartlyWrittenError,
+    ProfilesChange,
+    RestorePlan,
+    ScheduleNotFoundError,
+    SkipReason,
+    restore_plan,
+    same_profiles,
+)
 from .const import (
     BACKUP_FOLDER,
     DEFAULT_SCAN_INTERVAL,
@@ -63,6 +81,32 @@ class RoomData:
 type RoomDataById = dict[str, RoomData]
 
 
+@dataclass(frozen=True, slots=True)
+class RestoreResult:
+    """What a restore wrote back and what it left alone."""
+
+    backup: Backup
+    plan: RestorePlan
+    labels: Mapping[str, str]
+    """Label per schedule id: as now, else as in the backup."""
+    room_data: RoomData | None
+    """The room after the restore."""
+
+
+@dataclass(frozen=True, slots=True)
+class ListedBackup:
+    """A backup of a room and whether restoring it would change anything."""
+
+    backup: Backup
+    differs: bool
+    labels: Mapping[str, str]
+    """Label per schedule id: as now, else as in the backup."""
+
+
+# Warned about backups from before they were kept per controller (once a run).
+_LEGACY_BACKUPS_WARNED: HassKey[bool] = HassKey(f"{DOMAIN}_legacy_backups_warned")
+
+
 class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
     """Reads every room every few minutes; rooms without schedules are left out.
 
@@ -95,7 +139,42 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
         self._write_lock = asyncio.Lock()
         # Counts every state of a room set outside of a poll (after a write).
         self._room_versions: dict[str, int] = {}
-        self.backups = BackupStore(Path(hass.config.path(DOMAIN, BACKUP_FOLDER)))
+        self._backup_root = Path(hass.config.path(DOMAIN, BACKUP_FOLDER))
+        self.backups = BackupStore(
+            self._backup_root / controller_folder(entry.unique_id or entry.entry_id)
+        )
+
+    async def _async_setup(self) -> None:
+        """Move backups from before they were kept per controller (0.1.x).
+
+        With one entry they can only be this controller's. With several,
+        whose they are is unknown: they stay, and a warning says so once.
+        """
+        if len(self.hass.config_entries.async_entries(DOMAIN)) == 1:
+            moved = await self.hass.async_add_executor_job(
+                move_backups, self._backup_root, self.backups.directory
+            )
+            if moved:
+                _LOGGER.info("Moved %d backup(s) to %s", moved, self.backups.directory)
+            return
+        if self.hass.data.get(_LEGACY_BACKUPS_WARNED):
+            return
+        try:
+            legacy = await self.hass.async_add_executor_job(
+                backup_names_in, self._backup_root
+            )
+        except OSError as err:
+            _LOGGER.warning("Looking for old backups failed: %s", err)
+            return
+        if legacy:
+            self.hass.data[_LEGACY_BACKUPS_WARNED] = True
+            _LOGGER.warning(
+                "%d backup(s) in %s are from before backups were kept per "
+                "controller. With several controllers set up they are not moved; "
+                "move each into the folder of its controller to restore it",
+                len(legacy),
+                self._backup_root,
+            )
 
     async def _async_update_data(self) -> RoomDataById:
         """Read all rooms, one after the other.
@@ -144,15 +223,15 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
         """Make a schedule active, then re-read the room and return it.
 
         Writes are serialized so two calls cannot interleave on the
-        controller, and each one is preceded by a backup of the room as read
-        right then. Raises ScheduleNotFoundError, BackupError, BoschShcError -
-        the latter only until the write went through: if just the re-read
-        fails, the room is returned as written (see ``_async_read_back``).
+        controller. No backup is taken: a restore never changes the active
+        schedule, and backups taken here would push those of real changes
+        out. Raises ScheduleNotFoundError, BoschShcError - the latter only
+        until the write went through: if just the re-read fails, the room is
+        returned as written (see ``_async_read_back``).
         """
         async with self._write_lock:
             current = await self.client.get_room_schedules(room_id)
             _require_schedule(current, schedule_id)
-            await self._async_backup(current, BackupReason.ACTIVATE, schedule_id)
             await self.client.activate_schedule(room_id, schedule_id)
             written = replace(current, active_schedule_id=schedule_id)
         return await self._async_read_back(room_id, written)
@@ -188,34 +267,99 @@ class BoschShcScheduleCoordinator(DataUpdateCoordinator[RoomDataById]):
                 written = _after_update(current, answer, schedule_id, profiles)
         return await self._async_read_back(room_id, written)
 
-    async def async_restore_backup(self, backup: Backup) -> RoomData | None:
-        """Write back the profiles of every schedule that differs from ``backup``.
+    async def async_restore_backup(
+        self, room_id: str, file_name: str | None = None
+    ) -> RestoreResult:
+        """Write back the profiles of every schedule that differs from a backup.
 
-        The current state is backed up first, so a restore can be undone, too.
-        The active schedule is left alone. Returns the re-read room, or the
-        room as written if only the re-read fails. Raises
-        ScheduleValidationError, BackupError, BoschShcError.
+        Without ``file_name``, the newest backup that differs from the room as
+        read now; unreadable files are skipped. Each schedule is decided on
+        its own (see ``restore_plan``); the active schedule is left alone. The
+        current state is backed up first, so a restore can be undone, too.
+
+        Raises BackupNotFoundError, NothingToRestoreError, BackupError,
+        BoschShcError, and PartlyWrittenError if writing stops after some
+        schedules were written back.
         """
-        room_id = backup.room_id
+        failure: PartlyWrittenError | None = None
         async with self._write_lock:
-            written = await self.client.get_room_schedules(room_id)
-            steps = restore_steps(written, backup.schedules)
-            if steps:
-                await self._async_backup(written, BackupReason.RESTORE)
-            for step in steps:
-                answer = await self.client.update_schedule(
-                    room_id, step.schedule, step.profiles
-                )
+            current = await self.client.get_room_schedules(room_id)
+            backup, plan = await self._async_backup_to_restore(current, file_name)
+            labels = {**backup.schedules.labels, **current.labels}
+            await self._async_backup(current, BackupReason.RESTORE)
+            written = current
+            restored: list[str] = []
+            for step in plan.steps:
+                try:
+                    answer = await self.client.update_schedule(
+                        room_id, step.schedule, step.profiles
+                    )
+                except BoschShcError as err:
+                    if not restored:
+                        raise
+                    failure = PartlyWrittenError(restored, err)
+                    break
                 written = _after_update(
                     written, answer, step.schedule.id, step.profiles
                 )
-        _LOGGER.info(
-            "Restored %d schedule(s) of room %s from %s",
-            len(steps),
-            room_id,
-            backup.file_name,
+                restored.append(labels[step.schedule.id])
+        _log_restore(room_id, backup, plan, labels, restored)
+        room_data = await self._async_read_back(room_id, written)
+        if failure is not None:
+            raise failure
+        return RestoreResult(
+            backup=backup, plan=plan, labels=labels, room_data=room_data
         )
-        return await self._async_read_back(room_id, written)
+
+    async def _async_backup_to_restore(
+        self, current: RoomSchedules, file_name: str | None
+    ) -> tuple[Backup, RestorePlan]:
+        """The backup to restore and what it writes back over ``current``."""
+        room_id = current.room_id
+        if file_name is not None:
+            candidates = [
+                await self.hass.async_add_executor_job(
+                    self.backups.load, room_id, file_name
+                )
+            ]
+        else:
+            candidates = await self.hass.async_add_executor_job(
+                self.backups.readable_backups, room_id
+            )
+            if not candidates:
+                raise BackupNotFoundError(f"There is no backup of room {room_id}")
+        for backup in candidates:
+            plan = restore_plan(current, backup.schedules)
+            if plan.steps:
+                return backup, plan
+        raise NothingToRestoreError(self.room_name(room_id))
+
+    async def async_list_backups(self, room_id: str) -> list[ListedBackup]:
+        """The room's readable backups, newest first.
+
+        Each says whether a restore would write anything back, compared with
+        the room as last read (at most one poll ago, or since the last write).
+        Raises BackupError if the folder cannot be listed.
+        """
+        backups = await self.hass.async_add_executor_job(
+            self.backups.readable_backups, room_id
+        )
+        room_data = (self.data or {}).get(room_id)
+        listed = []
+        for backup in backups:
+            differs = room_data is None or bool(
+                restore_plan(room_data.schedules, backup.schedules).steps
+            )
+            labels = {**backup.schedules.labels}
+            if room_data is not None:
+                labels.update(room_data.schedules.labels)
+            listed.append(ListedBackup(backup=backup, differs=differs, labels=labels))
+        return listed
+
+    def room_name(self, room_id: str) -> str:
+        """The room's name as the controller lists it; its id if unknown."""
+        room = self._rooms.get(room_id)
+        return room.name if room is not None else room_id
 
     async def _async_backup(
         self,
@@ -441,6 +585,31 @@ def _after_update(
             schedule.with_profiles(profiles) if schedule.id == schedule_id else schedule
             for schedule in before.schedules
         ),
+    )
+
+
+def _log_restore(
+    room_id: str,
+    backup: Backup,
+    plan: RestorePlan,
+    labels: Mapping[str, str],
+    restored: list[str],
+) -> None:
+    for skipped in plan.skipped:
+        if skipped.reason is not SkipReason.UNCHANGED:
+            _LOGGER.info(
+                "Restore of room %s skips schedule %s (%s) %s",
+                room_id,
+                labels.get(skipped.schedule_id, skipped.schedule_id),
+                skipped.reason,
+                skipped.detail or "",
+            )
+    _LOGGER.info(
+        "Restored %d of %d schedule(s) of room %s from %s",
+        len(restored),
+        len(plan.steps),
+        room_id,
+        backup.file_name,
     )
 
 

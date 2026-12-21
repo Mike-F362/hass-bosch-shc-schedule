@@ -1,13 +1,15 @@
-"""Backups of a room's heating schedules, taken right before every write.
+"""Backups of a room's heating schedules, taken right before a schedule is written.
 
 No Home Assistant imports. A backup holds the room's schedules exactly as the
 controller returned them just before the write (``scheduleData`` objects
-unchanged), so a restore can put back what was there. The methods of
-:class:`BackupStore` do blocking file I/O: run them in an executor.
+unchanged), so a restore can put back what was there. The functions and the
+methods of :class:`BackupStore` do blocking file I/O: run them in an executor.
 
-File name: ``<room_id>_<UTC time, microseconds>Z.json``, e.g.
-``hz_1_20261209T143005123456Z.json``. The time has a fixed width, so the
-alphabetical order of a room's files is their chronological order.
+Every controller has its own folder, named by :func:`controller_folder`, since
+room ids repeat across controllers. File name: ``<room_id>_<UTC time,
+microseconds>Z.json``, e.g. ``hz_1_20261209T143005123456Z.json``. The time has
+a fixed width, so the alphabetical order of a room's files is their
+chronological order.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ BACKUP_FORMAT_VERSION: Final = 1
 _FILE_TIME_FORMAT: Final = "%Y%m%dT%H%M%S%f"
 # Only names this module writes are accepted: no path separators, no "..".
 _FILE_NAME_PATTERN: Final = re.compile(r"(hz_[0-9]+)_([0-9]{8}T[0-9]{12})Z\.json")
+_UNSAFE_FOLDER_CHARACTERS: Final = re.compile(r"[^0-9A-Za-z_-]")
 
 
 class BackupError(Exception):
@@ -43,11 +46,20 @@ class BackupNotFoundError(BackupError):
     """There is no backup of that name (or none at all) for the room."""
 
 
+class NothingToRestoreError(BackupError):
+    """No backup in question differs from the room's current schedules."""
+
+    def __init__(self, room: str) -> None:
+        super().__init__(f"No backup of {room} differs from its current schedules")
+        self.room = room
+
+
 class BackupReason(StrEnum):
     """The write a backup was taken for."""
 
     UPDATE = "update"
     ACTIVATE = "activate"
+    """Taken before a schedule was made active, up to 0.1.x; still read."""
     RESTORE = "restore"
 
 
@@ -118,9 +130,10 @@ def _controller_state(schedules: RoomSchedules) -> dict[str, Any]:
 
 
 class BackupStore:
-    """Backup files of all rooms in one folder, the newest ones per room kept.
+    """Backup files of one controller's rooms, the newest ones per room kept.
 
-    Blocking: call every method in an executor.
+    Every error of the file system is raised as BackupError. Blocking: call
+    every method in an executor.
     """
 
     def __init__(self, directory: Path, keep_per_room: int = BACKUPS_PER_ROOM) -> None:
@@ -130,31 +143,28 @@ class BackupStore:
     def save(self, backup: Backup) -> str:
         """Write a backup, drop the room's oldest ones; return the file name.
 
-        Raises BackupError if the file cannot be written. An existing file
-        is never overwritten.
+        Raises BackupError if the file cannot be written; then no backup file
+        is left behind. An existing file is never overwritten.
         """
         validate_room_id(backup.room_id)
         content = json.dumps(backup.to_json(), indent=2, ensure_ascii=False)
         path = self.directory / backup.file_name
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
-            with path.open("x", encoding="utf-8") as file:
-                file.write(content)
+            _write_new_file(path, content)
         except OSError as err:
             raise BackupError(f"Writing backup {path} failed: {err}") from err
         self._prune(backup.room_id)
         return path.name
 
-    def load(self, room_id: str, file_name: str | None = None) -> Backup:
-        """Read a backup of the room, the newest one if no name is given.
+    def load(self, room_id: str, file_name: str) -> Backup:
+        """Read the backup ``file_name`` of the room.
 
         Raises BackupNotFoundError for an unknown or foreign file name and
         BackupError for a file that cannot be read or is no backup.
         """
         validate_room_id(room_id)
-        if file_name is None:
-            file_name = self._newest(room_id)
-        elif not _is_backup_of(file_name, room_id):
+        if not _is_backup_of(file_name, room_id):
             raise BackupNotFoundError(f"{file_name!r} is no backup name of {room_id}")
         path = self.directory / file_name
         try:
@@ -168,34 +178,132 @@ class BackupStore:
             raise BackupError(f"Backup {file_name} belongs to room {backup.room_id}")
         return backup
 
-    def file_names(self, room_id: str) -> list[str]:
-        """Names of the room's backups, oldest first."""
-        if not self.directory.is_dir():
-            return []
-        return sorted(
-            path.name
-            for path in self.directory.iterdir()
-            if _is_backup_of(path.name, room_id) and path.is_file()
-        )
+    def readable_backups(self, room_id: str) -> list[Backup]:
+        """The room's backups, newest first; unreadable files are skipped.
 
-    def _newest(self, room_id: str) -> str:
-        names = self.file_names(room_id)
-        if not names:
-            raise BackupNotFoundError(f"There is no backup of room {room_id}")
-        return names[-1]
+        A file cut off by a full disk or broken otherwise is logged and never
+        stands in the way of the older ones. Raises BackupError if the folder
+        cannot be listed.
+        """
+        backups = []
+        for name in reversed(self.file_names(room_id)):
+            try:
+                backups.append(self.load(room_id, name))
+            except BackupError as err:
+                _LOGGER.warning("Skipping backup %s, it cannot be read: %s", name, err)
+        return backups
+
+    def file_names(self, room_id: str) -> list[str]:
+        """Names of the room's backups, oldest first.
+
+        Raises BackupError if the folder cannot be listed.
+        """
+        try:
+            if not self.directory.is_dir():
+                return []
+            return sorted(
+                path.name
+                for path in self.directory.iterdir()
+                if _is_backup_of(path.name, room_id) and path.is_file()
+            )
+        except OSError as err:
+            raise BackupError(
+                f"Listing backups in {self.directory} failed: {err}"
+            ) from err
 
     def _prune(self, room_id: str) -> None:
         """Delete all but the newest backups of the room.
 
-        A file that cannot be deleted is only logged: the backup just written
-        is what protects the coming write.
+        Failures are only logged: the backup just written is what protects
+        the coming write.
         """
-        names = self.file_names(room_id)
+        try:
+            names = self.file_names(room_id)
+        except BackupError as err:
+            _LOGGER.warning("Dropping old backups of room %s failed: %s", room_id, err)
+            return
         for name in names[: max(len(names) - self._keep_per_room, 0)]:
             try:
                 (self.directory / name).unlink()
             except OSError as err:
                 _LOGGER.warning("Deleting old backup %s failed: %s", name, err)
+
+
+def controller_folder(controller_id: str) -> str:
+    """Name of a controller's backup folder: its id, safe as a path part.
+
+    The id comes from the controller (its MAC address); anything but ASCII
+    letters, digits, ``-`` and ``_`` becomes ``_``, so it cannot leave the
+    backup folder.
+    """
+    return _UNSAFE_FOLDER_CHARACTERS.sub("_", controller_id) or "_"
+
+
+def move_backups(source: Path, target: Path) -> int:
+    """Move the backup files directly in ``source`` to ``target``.
+
+    For backups taken before they were kept per controller. A file already
+    in ``target`` is not overwritten; failures are logged, not raised.
+    Returns how many files were moved.
+    """
+    moved = 0
+    try:
+        names = backup_names_in(source)
+        if names:
+            target.mkdir(parents=True, exist_ok=True)
+    except OSError as err:
+        _LOGGER.warning("Moving backups from %s failed: %s", source, err)
+        return 0
+    for name in names:
+        try:
+            _move_without_overwriting(source / name, target / name)
+        except OSError as err:
+            _LOGGER.warning("Moving backup %s to %s failed: %s", name, target, err)
+        else:
+            moved += 1
+    return moved
+
+
+def backup_names_in(folder: Path) -> list[str]:
+    """Names of the backup files of any room directly in ``folder``.
+
+    Raises OSError if the folder exists but cannot be listed.
+    """
+    if not folder.is_dir():
+        return []
+    return sorted(
+        path.name
+        for path in folder.iterdir()
+        if _FILE_NAME_PATTERN.fullmatch(path.name) and path.is_file()
+    )
+
+
+def _write_new_file(path: Path, content: str) -> None:
+    """Write ``path``, which must not exist yet, as a whole or not at all.
+
+    The name is taken first (fails if it exists), the content goes to a
+    temporary file in the same folder, which then replaces the empty file.
+    A failure removes both, so no cut-off file is left under the name.
+    """
+    temporary = path.with_name(f".{path.name}.tmp")
+    path.touch(exist_ok=False)
+    try:
+        temporary.write_text(content, encoding="utf-8")
+        temporary.replace(path)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
+        raise
+
+
+def _move_without_overwriting(source: Path, target: Path) -> None:
+    """Move ``source`` to ``target`` unless ``target`` exists."""
+    target.touch(exist_ok=False)
+    try:
+        source.replace(target)
+    except OSError:
+        target.unlink(missing_ok=True)
+        raise
 
 
 def _is_backup_of(file_name: str, room_id: str) -> bool:

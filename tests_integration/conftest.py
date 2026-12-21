@@ -147,6 +147,8 @@ class FakeRoom:
         self.state: dict[str, Any] = load_fixture("schedules_hz_1.json")
         self.puts: list[dict[str, Any]] = []
         self.put_status = 200
+        # A number: so many more PUTs are taken, every later one fails (HTTP 503).
+        self.puts_until_failure: int | None = None
         # False: a PUT is answered without a body.
         self.put_answers_with_room = True
         # HTTP status or exception every GET of the schedules ends with.
@@ -188,6 +190,10 @@ class FakeRoom:
 
     async def _put(self, method: str, url: URL, data: Any) -> AiohttpClientMockResponse:
         self.puts.append(copy.deepcopy(data))
+        if self.puts_until_failure is not None:
+            if self.puts_until_failure == 0:
+                return AiohttpClientMockResponse(method, url, status=503)
+            self.puts_until_failure -= 1
         if self.put_status >= 400:
             return AiohttpClientMockResponse(method, url, status=self.put_status)
         self.state["scheduleData"] = [
@@ -224,6 +230,11 @@ def fake_controller(aioclient_mock: AiohttpClientMocker) -> dict[str, FakeRoom]:
     aioclient_mock.get(temperature_url("hz_2"), status=404, json=NOT_FOUND_BODY)
     aioclient_mock.get(schedules_url("hz_3"), json=load_fixture("schedules_hz_3.json"))
     return rooms
+
+
+def backup_folder(config_dir: Path, controller_id: str = CONTROLLER_ID) -> Path:
+    """Where the backups of a controller are kept."""
+    return config_dir / DOMAIN / "backups" / controller_id
 
 
 def requests_to(aioclient_mock: AiohttpClientMocker, url: str) -> int:
