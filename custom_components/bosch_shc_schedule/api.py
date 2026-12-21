@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping
 import importlib.resources
 import json
 import logging
+from pathlib import Path
 import re
 import ssl
 from typing import Any, Final
@@ -37,6 +38,10 @@ _SCHEDULE_ID_PATTERN: Final = re.compile(
 )
 _HOST_PATTERN: Final = re.compile(r"[A-Za-z0-9.\-]+|\[[0-9A-Fa-f:.]+\]")
 _BODY_EXCERPT_LENGTH: Final = 200
+
+# Bosch's public root CA of the controllers, as shipped with boschshcpy 0.6.15
+# (tls_ca_chain.pem, BSD-3-Clause), valid until 2035-08-14.
+BUNDLED_CA_CHAIN: Final = Path(__file__).with_name("bosch_ca_chain.pem")
 
 
 class BoschShcError(Exception):
@@ -108,8 +113,16 @@ def validate_host(host: str) -> str:
     return host
 
 
-def load_bosch_ca_chain() -> str | None:
-    """Return Bosch's CA chain shipped with ``boschshcpy``, None if missing.
+class BoschCaChainError(OSError):
+    """Bosch's CA chain is missing or unreadable; the controller can't be verified."""
+
+
+def load_bosch_ca_chain() -> str:
+    """Return Bosch's CA chain: the one of ``boschshcpy``, else the bundled one.
+
+    ``boschshcpy`` is only there if the ``bosch_shc`` integration is set up,
+    so the same public chain ships with this integration. Raises
+    BoschCaChainError if neither can be read.
 
     Blocking (file access): call it in an executor from Home Assistant.
     """
@@ -117,7 +130,11 @@ def load_bosch_ca_chain() -> str | None:
         resource = importlib.resources.files("boschshcpy") / "tls_ca_chain.pem"
         return resource.read_text(encoding="ascii")
     except (ModuleNotFoundError, OSError):
-        return None
+        pass
+    try:
+        return BUNDLED_CA_CHAIN.read_text(encoding="ascii")
+    except (OSError, ValueError) as err:
+        raise BoschCaChainError(f"Bosch's CA chain cannot be read: {err}") from err
 
 
 def build_ssl_context(
@@ -128,24 +145,22 @@ def build_ssl_context(
     Blocking (reads files): call it in an executor from Home Assistant, e.g.
     ``await hass.async_add_executor_job(build_ssl_context, cert, key)``.
 
-    The controller's certificate is verified against Bosch's CA chain (from
-    ``boschshcpy`` unless ``ca_chain`` is given), without a hostname check -
-    the certificate does not name the controller's address. This mirrors
-    ``boschshcpy``. Without the chain, verification is switched off.
+    The controller's certificate is always verified against Bosch's CA
+    chain (see ``load_bosch_ca_chain`` unless ``ca_chain`` is given), without
+    a hostname check - the certificate does not name the controller's
+    address. This mirrors ``boschshcpy``. Without a usable chain the context
+    is not built (BoschCaChainError); like a missing client certificate, that
+    is an OSError.
     """
     if ca_chain is None:
         ca_chain = load_bosch_ca_chain()
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
-    if ca_chain:
-        context.verify_mode = ssl.CERT_REQUIRED
+    context.verify_mode = ssl.CERT_REQUIRED
+    try:
         context.load_verify_locations(cadata=ca_chain)
-    else:
-        _LOGGER.warning(
-            "Bosch CA chain not found (boschshcpy not installed); "
-            "the controller's certificate is not verified"
-        )
-        context.verify_mode = ssl.CERT_NONE
+    except (ssl.SSLError, ValueError) as err:
+        raise BoschCaChainError(f"Bosch's CA chain is not usable: {err}") from err
     context.load_cert_chain(cert_file, key_file)
     return context
 

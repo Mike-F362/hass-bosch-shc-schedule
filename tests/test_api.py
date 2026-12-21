@@ -493,19 +493,86 @@ def test_ssl_context_with_ca_chain(cert_files):
     assert len(context.get_ca_certs()) == 1
 
 
-def test_ssl_context_without_ca_chain(cert_files, monkeypatch):
-    monkeypatch.setattr(api, "load_bosch_ca_chain", lambda: None)
+def _without_boschshcpy(monkeypatch) -> None:
+    def missing(name):
+        raise ModuleNotFoundError(name)
+
+    monkeypatch.setattr(api.importlib.resources, "files", missing)
+
+
+def _common_names(context: ssl.SSLContext) -> list[str]:
+    return [
+        value
+        for ca in context.get_ca_certs()
+        for rdn in ca["subject"]
+        for key, value in rdn
+        if key == "commonName"
+    ]
+
+
+def test_ssl_context_without_boschshcpy_verifies_with_the_bundled_chain(
+    cert_files, monkeypatch
+):
+    _without_boschshcpy(monkeypatch)
     cert, key = cert_files
     context = build_ssl_context(str(cert), str(key))
-    assert context.verify_mode == ssl.CERT_NONE
+    assert context.verify_mode == ssl.CERT_REQUIRED
     assert context.check_hostname is False
+    assert _common_names(context) == ["Smart Home Controller Productive Root CA"]
 
 
-def test_ssl_context_missing_cert_file(tmp_path):
+def test_ssl_context_without_any_chain_is_refused(cert_files, monkeypatch, tmp_path):
+    _without_boschshcpy(monkeypatch)
+    monkeypatch.setattr(api, "BUNDLED_CA_CHAIN", tmp_path / "missing.pem")
+    cert, key = cert_files
+    with pytest.raises(OSError, match="CA chain"):
+        build_ssl_context(str(cert), str(key))
+
+
+@pytest.mark.parametrize(
+    "ca_chain", ["", "not a certificate"], ids=["empty", "not-pem"]
+)
+def test_ssl_context_with_an_unusable_chain_is_refused(cert_files, ca_chain):
+    cert, key = cert_files
+    with pytest.raises(OSError, match="CA chain"):
+        build_ssl_context(str(cert), str(key), ca_chain=ca_chain)
+
+
+def test_ssl_context_missing_cert_file(cert_files, tmp_path):
+    cert, _ = cert_files
     with pytest.raises(OSError):
         build_ssl_context(
-            str(tmp_path / "missing.pem"), str(tmp_path / "k.pem"), ca_chain=""
+            str(tmp_path / "missing.pem"),
+            str(tmp_path / "k.pem"),
+            ca_chain=cert.read_text(),
         )
+
+
+def test_controller_with_a_certificate_bosch_did_not_sign_is_refused(
+    cert_files, monkeypatch
+):
+    """E.g. someone in the home network posing as the controller."""
+    _without_boschshcpy(monkeypatch)
+    context = build_ssl_context(*map(str, cert_files))
+    with pytest.raises(BoschShcConnectionError, match="CERTIFICATE_VERIFY_FAILED"):
+        _run(
+            _headers_sent(
+                cert_files,
+                lambda c: c.activate_schedule("hz_7", WORK),
+                ssl_context=context,
+            )
+        )
+
+
+def test_controller_signed_by_the_chain_is_accepted(cert_files):
+    cert, key = cert_files
+    context = build_ssl_context(str(cert), str(key), ca_chain=cert.read_text())
+    headers = _run(
+        _headers_sent(
+            cert_files, lambda c: c.activate_schedule("hz_7", WORK), ssl_context=context
+        )
+    )
+    assert headers["api-version"] == "3.2"
 
 
 def test_load_bosch_ca_chain_reads_boschshcpy_file(tmp_path, monkeypatch):
@@ -521,12 +588,11 @@ def test_load_bosch_ca_chain_reads_boschshcpy_file(tmp_path, monkeypatch):
     assert requested == ["boschshcpy"]
 
 
-def test_load_bosch_ca_chain_without_boschshcpy(monkeypatch):
-    def missing(name):
-        raise ModuleNotFoundError(name)
-
-    monkeypatch.setattr(api.importlib.resources, "files", missing)
-    assert api.load_bosch_ca_chain() is None
+def test_load_bosch_ca_chain_without_boschshcpy_reads_the_bundled_file(monkeypatch):
+    _without_boschshcpy(monkeypatch)
+    chain = api.load_bosch_ca_chain()
+    assert chain.startswith("-----BEGIN CERTIFICATE-----")
+    assert chain == api.BUNDLED_CA_CHAIN.read_text(encoding="ascii")
 
 
 # --- headers on the wire ----------------------------------------------------
@@ -534,8 +600,11 @@ def test_load_bosch_ca_chain_without_boschshcpy(monkeypatch):
 # talk to a real aiohttp server over TLS.
 
 
-async def _headers_sent(cert_files, call) -> dict[str, str]:
-    """Run ``call(client)`` against a local server; return the PUT's headers."""
+async def _headers_sent(cert_files, call, ssl_context=False) -> dict[str, str]:
+    """Run ``call(client)`` against a local server; return the PUT's headers.
+
+    The server shows the throwaway certificate of ``cert_files``.
+    """
     received: dict[str, str] = {}
 
     async def handler(request: web.Request) -> web.Response:
@@ -557,7 +626,7 @@ async def _headers_sent(cert_files, call) -> dict[str, str]:
     try:
         async with aiohttp.ClientSession() as session:
             client = BoschShcScheduleClient(
-                session, "127.0.0.1", ssl_context=False, port=port
+                session, "127.0.0.1", ssl_context=ssl_context, port=port
             )
             await call(client)
     finally:
