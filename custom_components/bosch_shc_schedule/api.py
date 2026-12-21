@@ -227,11 +227,6 @@ class BoschShcScheduleClient:
         """Host of the controller."""
         return self._host
 
-    @host.setter
-    def host(self, host: str) -> None:
-        """Change the host, e.g. when the bosch_shc entry follows a new IP."""
-        self._host = validate_host(host)
-
     @property
     def base_url(self) -> str:
         """Base URL of the API."""

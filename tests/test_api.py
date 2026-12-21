@@ -365,14 +365,12 @@ def test_invalid_id_error_is_value_error():
 # --- host -------------------------------------------------------------------
 
 
-def test_host_can_change_at_runtime():
-    session = FakeSession()
-    session.queue(body=[])
-    client = _client(session)
-    client.host = "192.0.2.31"
-    _run(client.get_rooms())
-    assert session.calls[0].url == "https://192.0.2.31:8444/smarthome/rooms"
-    assert client.host == "192.0.2.31"
+def test_host_is_read_only():
+    """A new address means a new client: setup reads it from the entry."""
+    client = _client(FakeSession())
+    with pytest.raises(AttributeError):
+        client.host = "192.0.2.31"  # type: ignore[misc]
+    assert client.host == "192.0.2.10"
 
 
 @pytest.mark.parametrize(
@@ -394,13 +392,6 @@ def test_validate_host(host, expected):
 def test_validate_host_rejects(host):
     with pytest.raises(ValueError, match="Invalid host"):
         validate_host(host)
-
-
-def test_invalid_host_setter_keeps_old_host():
-    client = _client(FakeSession())
-    with pytest.raises(ValueError, match="Invalid host"):
-        client.host = "evil/path"
-    assert client.host == "192.0.2.10"
 
 
 def test_ipv6_url():
