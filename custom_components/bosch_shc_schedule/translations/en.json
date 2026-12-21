@@ -159,7 +159,7 @@
         },
         "switch_points": {
           "name": "Switch points",
-          "description": "List of time (HH:MM, 15-minute steps, first one 00:00) and temperature (5 to 30 °C in 0.5 steps)."
+          "description": "List of time (HH:MM, 5-minute steps, first one 00:00) and temperature (5 to 30 °C in 0.5 steps)."
         }
       }
     },
