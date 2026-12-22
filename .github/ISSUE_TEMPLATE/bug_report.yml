@@ -1,0 +1,87 @@
+name: Bug report
+description: Something the integration or its card does wrong
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never post the client certificate or its private key**, nor the
+        content of the files whose paths you set up. Whoever has them can
+        control your Smart Home Controller. Read logs, backups and screenshots
+        before posting: they can contain IP and MAC addresses, file paths and
+        the names of your rooms and schedules.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: >-
+        What did you do, what did you expect, and what did you get instead? For
+        a problem with the card, add the browser and the card version from the
+        browser console (`BOSCH-SCHEDULE-CARD`).
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Integration version
+      placeholder: "0.2.0"
+    validations:
+      required: true
+
+  - type: input
+    id: ha-version
+    attributes:
+      label: Home Assistant version
+      description: Settings → About
+      placeholder: "2026.10.4"
+    validations:
+      required: true
+
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware of the Smart Home Controller
+      description: Shown in the Bosch Smart Home app.
+      placeholder: "10.37"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: bosch-shc
+    attributes:
+      label: Which Bosch SHC integration do you use?
+      options:
+        - "The one that ships with Home Assistant"
+        - "The one from HACS"
+        - "None (manual setup)"
+        - "I do not know"
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: >-
+        Settings → Devices & Services → Bosch SHC Schedules → ⋮ → Download
+        diagnostics. The part of this integration (`data`) holds the kind of
+        setup, numbers of rooms, schedules and switch points, and the kind of
+        the last error; no addresses, paths or names. Home Assistant adds its
+        version and the list of your custom integrations.
+      render: json
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log output
+      description: >-
+        Enable debug logging for `custom_components.bosch_shc_schedule`,
+        reproduce the problem, then paste the log. Remove addresses, paths and
+        names you do not want to publish.
+      render: shell
+    validations:
+      required: false

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/Mike-F362/hass-bosch-shc-schedule/security/advisories/new
+    about: Privately, not as a public issue. See SECURITY.md.
+  - name: Home Assistant community
+    url: https://community.home-assistant.io/
+    about: General Home Assistant questions unrelated to this integration.
