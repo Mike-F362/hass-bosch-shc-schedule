@@ -3,7 +3,7 @@
 # Python package.
 
 [tool.ruff]
-target-version = "py313"   # the Python version Home Assistant requires
+target-version = "py314"   # Home Assistant requires Python >= 3.14.2 since 2026.3
 line-length = 88
 src = ["custom_components", "tests"]
 
@@ -60,7 +60,7 @@ force-sort-within-sections = true
 fixture-parentheses = false
 
 [tool.mypy]
-python_version = "3.13"
+python_version = "3.14"
 follow_imports = "silent"
 ignore_missing_imports = true      # Home Assistant ships no stubs for everything
 warn_unused_configs = true

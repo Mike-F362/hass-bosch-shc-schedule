@@ -145,7 +145,7 @@ def load_bosch_ca_chain() -> str:
     try:
         resource = importlib.resources.files("boschshcpy") / "tls_ca_chain.pem"
         return resource.read_text(encoding="ascii")
-    except (ModuleNotFoundError, OSError):
+    except ModuleNotFoundError, OSError:
         pass
     try:
         return BUNDLED_CA_CHAIN.read_text(encoding="ascii")
