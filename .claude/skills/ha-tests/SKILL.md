@@ -50,6 +50,8 @@ async def test_setup_creates_sensors(hass, enable_custom_integrations, aioclient
 - Coordinator-Fehler: `UpdateFailed`/`ConfigEntryNotReady`/`ConfigEntryAuthFailed` gezielt provozieren und den Entitätszustand `unavailable` bzw. den Entry-Status prüfen.
 - Config-Flow: jeden Schritt inkl. Fehlerpfade (`cannot_connect`, `invalid_auth`, bereits konfiguriert → `abort`) und Reauth/Reconfigure.
 - Unload: `await hass.config_entries.async_unload(entry.entry_id)` → Entry `NOT_LOADED`, keine hängenden Listener/Timer (das Harness meldet Thread-/Timer-Lecks).
+- Entitäten über die Entity-Registry anhand der `unique_id` suchen (`er.async_get(hass).async_get_entity_id(domain, DOMAIN, unique_id)`), nicht über eine erratene `entity_id`: Bei deutscher Serversprache folgt sie der deutschen Übersetzung. Ist die `entity_id` bewusst fest (wie hier `hz_<n>_…`), das einmal mit `hass.config.language = "de"` vor dem Setup belegen.
+- Geräte im eigenen Config Entry nachschlagen (`async_get_device_by_identifier(..., entry.entry_id)`), nicht mit dem veralteten `async_get_device`; Warnungen zu veralteten Aufrufen in `caplog` als Fehler behandeln.
 
 ## Zeit, Zeitzonen, Energie
 

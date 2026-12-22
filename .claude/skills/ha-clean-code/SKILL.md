@@ -13,6 +13,13 @@ Ergänzend (falls verfügbar): Skills `clean-code` (Robert C. Martin, allgemein)
 - Namen sagen *was*, nicht *wie*: `feed_in_limit_w` statt `val2`, `async_fetch_timeseries` statt `get_data`. Einheiten in den Namen, wo sie nicht aus dem Typ folgen (`_w`, `_kwh`, `_s`).
 - Keine Magic Numbers: Register, Grenzwerte, Intervalle als benannte Konstanten in `const.py` (bzw. im Protokollmodul).
 - `entity_id`/`unique_id`/Übersetzungs-Keys stabil halten — eine Umbenennung bricht Automationen und Statistiken der Nutzer. Wenn unvermeidbar: Migration (`async_migrate_entry`, Entity-Registry-Update) mit Test.
+- Die `entity_id` **neuer** Entitäten bildet HA aus dem übersetzten Namen in der Serversprache, wenn diese zu `homeassistant.generated.languages.NATIVE_ENTITY_IDS` gehört (u. a. Deutsch), sonst aus dem englischen; bestehende behalten ihre ID über die `unique_id`. Wer eine feste ID braucht, setzt `self.entity_id` ausdrücklich und begründet es — die HA-Doku rät im Normalfall davon ab. Dieses Repo tut es (`hz_<n>_…`, siehe `entity.py`).
+
+## Geräte (Device Registry, ab HA 2026.8)
+
+- Ein Gerät gehört genau zu **einem** Config Entry. Meldet ein zweiter Entry (auch einer anderen Integration) dieselbe Kennung, entsteht ein eigenes Gerät, kein gemeinsames; `identifiers` und `connections` sind nur je Config Entry eindeutig.
+- Nachschlagen deshalb immer im eigenen Entry: `async_get_device_by_identifier(...)`/`async_get_device_by_connection(...)` mit `entry.entry_id`. `device_registry.async_get_device` ist veraltet und meldet das.
+- In `DeviceInfo` die Felder `name`, `manufacturer`, `model` setzen; `default_name`, `default_manufacturer`, `default_model` sind veraltet (Entfernung 2027.9).
 
 ## Struktur
 
