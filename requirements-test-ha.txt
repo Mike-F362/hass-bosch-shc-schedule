@@ -3,12 +3,17 @@
 # (it imports fcntl) - on Windows use WSL - and Python >= 3.14.2.
 #   python3.14 -m venv ~/venvs/bosch-shc-schedule-ha
 #   ~/venvs/bosch-shc-schedule-ha/bin/pip install -r requirements-test-ha.txt
+#   ~/venvs/bosch-shc-schedule-ha/bin/pip install -r requirements-test-ha.txt \
+#       -c ~/venvs/bosch-shc-schedule-ha/lib/python3.14/site-packages/homeassistant/package_constraints.txt
 #   ~/venvs/bosch-shc-schedule-ha/bin/python -m pytest \
 #       -c tests_integration/pytest.ini --rootdir=. tests_integration
+# The second install applies the versions Home Assistant fixes for its own
+# dependencies; pip ignores them, and a newer habluetooth breaks every test.
 # The three pins move together: pytest-homeassistant-custom-component pins an
 # exact homeassistant version, and home-assistant-frontend must match the one
 # required by that version's frontend component (the manifest depends on
-# "frontend"). Bump them by hand when a new plugin release appears.
+# "frontend"). Bump them by hand when a new plugin release appears. The
+# homeassistant pin is also the minimum version in hacs.json (CI compares them).
 homeassistant==2026.10.4
 home-assistant-frontend==20260930.5
 pytest-homeassistant-custom-component==0.13.375

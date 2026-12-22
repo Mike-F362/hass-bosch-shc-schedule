@@ -18,8 +18,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The Python version Home Assistant runs on (see pyproject.toml).
-  PYTHON_VERSION: "3.13"
+  # The Python version Home Assistant runs on; 2026.10 needs at least 3.14.2
+  # (see pyproject.toml).
+  PYTHON_VERSION: "3.14"
 
 jobs:
   lint:
@@ -49,27 +50,35 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install mypy aiohttp
-      # Only the Home Assistant free core is type-checked; the platform modules
-      # are covered by the Home Assistant tests below.
+      # Only the Home Assistant free core is type-checked. The other modules
+      # build voluptuous schemas, while Home Assistant's annotations name those
+      # of probatio; mypy rejects that mix. The Home Assistant tests below cover
+      # them.
       - run: >-
           mypy custom_components/bosch_shc_schedule/models.py
           custom_components/bosch_shc_schedule/api.py
           custom_components/bosch_shc_schedule/const.py
+          custom_components/bosch_shc_schedule/changes.py
+          custom_components/bosch_shc_schedule/backup.py
 
   hassfest:
     name: Hassfest
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # Home Assistant's own manifest/strings validator.
-      - uses: home-assistant/actions/hassfest@master
+      # Home Assistant's own manifest/strings validator. The pin fixes the
+      # action only: it runs a container image with a moving tag, so the rules
+      # stay current. The same holds for the HACS action below. Dependabot
+      # moves both pins.
+      - uses: home-assistant/actions/hassfest@07f46fd2e19967768b5fd3000f91f857452b767c # 2026.11.0
 
   hacs:
     name: HACS
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: hacs/action@main
+      # A commit of main: the last tagged version, 22.5.0, dates from 2022.
+      - uses: hacs/action@1ebf01c408f29afcb6406bd431bc98fd8cbb15aa # main, 2026-12-21
         with:
           category: integration
 
@@ -92,21 +101,97 @@ jobs:
       - name: Run tests
         run: pytest -q --cov=custom_components.bosch_shc_schedule --cov-report=term-missing tests
 
+  card:
+    name: Card tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      # Quoted, so that Node expands the pattern. A bare directory is no longer
+      # accepted by "node --test" since Node 22.
+      - run: node --test "custom_components/bosch_shc_schedule/frontend/dev/*.test.mjs"
+
   integration:
-    name: Pytest (Home Assistant)
+    name: Pytest (Home Assistant, ${{ matrix.home-assistant }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # minimum: the versions pinned in requirements-test-ha.txt, the ones
+        # hacs.json promises. current: the newest Home Assistant that
+        # pytest-homeassistant-custom-component supports. Both are the same
+        # until the next release of that plugin.
+        home-assistant: [minimum, current]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-test-ha.txt
+      - name: Install test dependencies
+        env:
+          VARIANT: ${{ matrix.home-assistant }}
+        run: |
+          pip install --upgrade pip
+          req=requirements-test-ha.txt
+          if [ "$VARIANT" = current ]; then
+            req="$RUNNER_TEMP/requirements.txt"
+            echo pytest-homeassistant-custom-component > "$req"
+          fi
+          pip install -r "$req"
+          ha=$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent)')
+          if [ "$VARIANT" = current ]; then
+            # The frontend this Home Assistant version asks for.
+            jq -r '.requirements[]' "$ha/components/frontend/manifest.json" >> "$req"
+          fi
+          # pip ignores Home Assistant's package_constraints.txt, so newer
+          # releases of its dependencies slip in (habluetooth 10 breaks the
+          # fixtures of the plugin). Resolve again with those constraints.
+          pip install -r "$req" -c "$ha/package_constraints.txt"
+      - name: Check the minimum version matches hacs.json
+        if: matrix.home-assistant == 'minimum'
+        run: |
+          installed=$(python -c 'from homeassistant.const import __version__; print(__version__)')
+          promised=$(jq -r .homeassistant hacs.json)
+          echo "Home Assistant $installed, hacs.json $promised"
+          test "$installed" = "$promised"
+      - name: Run Home Assistant tests
+        run: >-
+          pytest -ra -c tests_integration/pytest.ini --rootdir=.
+          --cov=custom_components.bosch_shc_schedule --cov-report=term-missing
+          tests_integration
+
+  newest:
+    name: Import (newest Home Assistant)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          # Home Assistant and pytest-homeassistant-custom-component need
-          # Python 3.14 (see requirements-test-ha.txt).
-          python-version: "3.14"
-          cache: pip
-          cache-dependency-path: requirements-test-ha.txt
-      - name: Install test dependencies
+          python-version: ${{ env.PYTHON_VERSION }}
+      # The test plugin lags behind Home Assistant by weeks. Until it catches
+      # up, at least check that every module still finds what it imports.
+      - name: Install the newest Home Assistant release
         run: |
           pip install --upgrade pip
-          pip install -r requirements-test-ha.txt
-      - name: Run Home Assistant tests
-        run: pytest -ra -c tests_integration/pytest.ini --rootdir=. tests_integration
+          pip install homeassistant
+          ha=$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent)')
+          pip install homeassistant -c "$ha/package_constraints.txt"
+      - name: Import all modules
+        run: |
+          python - <<'EOF'
+          import importlib
+          import pkgutil
+
+          from homeassistant.const import __version__
+
+          import custom_components.bosch_shc_schedule as package
+
+          print("Home Assistant", __version__)
+          for module in pkgutil.iter_modules(package.__path__):
+              importlib.import_module(f"{package.__name__}.{module.name}")
+              print("ok", module.name)
+          EOF
